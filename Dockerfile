@@ -77,4 +77,4 @@ ENV HOME=/home/node
 WORKDIR /workspace
 
 ENTRYPOINT ["/app/entrypoint.sh"]
-CMD ["node", "/app/src/bot.mjs"]
+CMD ["node", "/app/src/index.mjs"]

@@ -48,6 +48,12 @@ services:
       # Telegram Bot Settings
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
       - ALLOWED_TELEGRAM_USER_IDS=${ALLOWED_TELEGRAM_USER_IDS:-}
+      # Web UI. Loopback only; the Tailscale sidecar shares this network namespace.
+      # Port stays 8787 so config/tailscale/serve.json matches.
+      - WEB_PASSWORD_HASH=${WEB_PASSWORD_HASH:-}
+      - WEB_ALLOWED_LOGINS=${WEB_ALLOWED_LOGINS:-}
+      - WEB_BIND=127.0.0.1
+      - WEB_PORT=8787
       # Git PAT & Identity Settings
       - GIT_PAT=${GIT_PAT:-}
       - GIT_USER_NAME=${GIT_USER_NAME:-Heimdall Dev Agent}
@@ -90,6 +96,32 @@ services:
         max-size: "20m"
         max-file: "5"
 
+  # ---------------------------------------------------------------------------
+  # Tailscale Serve: HTTPS on the tailnet, proxying to Heimdall's loopback UI.
+  # Started only when TS_AUTHKEY and WEB_PASSWORD_HASH are both set (profile web).
+  # Shares Heimdall's network namespace so the web port is not reachable from
+  # Bifrost or the host. Do not publish port 8787.
+  # ---------------------------------------------------------------------------
+  tailscale:
+    image: tailscale/tailscale:latest
+    container_name: heimdall-tailscale
+    hostname: ${TS_HOSTNAME:-heimdall}
+    network_mode: "service:heimdall"
+    depends_on:
+      - heimdall
+    profiles: ["web"]
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_AUTH_ONCE: "true"
+      TS_HOSTNAME: ${TS_HOSTNAME:-heimdall}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_USERSPACE: "true"
+    volumes:
+      - tailscale_state:/var/lib/tailscale
+      - ./config/tailscale:/config
+    restart: unless-stopped
+
 volumes:
   bifrost_data:
     name: heimdall_bifrost_data
@@ -97,3 +129,5 @@ volumes:
     name: heimdall_claude_sessions
   docker_data:
     name: heimdall_docker_data
+  tailscale_state:
+    name: heimdall_tailscale_state

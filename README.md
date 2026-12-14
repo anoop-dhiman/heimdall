@@ -1,15 +1,17 @@
 # Heimdall 🛡️⚡
 
-A self-contained DevOps & engineering agent powered by **Claude Code CLI** and driven via **Telegram**. Use it to inspect Kubernetes clusters, build & push Docker images, edit code, and deploy Helm charts directly from chat.
+A self-contained DevOps & engineering agent powered by **Claude Code CLI**. Drive it from **Telegram**, or from a password-protected web chat published only on your tailnet. Use it to inspect Kubernetes clusters, build & push Docker images, edit code, and deploy Helm charts.
 
 ---
 
 ## Architecture
 
 ```text
-       Telegram Chat (User)
-                │
-                ▼ (Long-Polling)
+   Telegram (long-poll)          Browser on your tailnet
+            │                              │
+            │                    Tailscale Serve (HTTPS)
+            │                              │
+            ▼                              ▼
 ┌────────────────────────────────────────────────────────┐
 │ Docker Compose Stack                                   │
 │                                                        │
@@ -20,7 +22,7 @@ A self-contained DevOps & engineering agent powered by **Claude Code CLI** and d
 │                           │ (http://bifrost:8080)      │
 │   ┌───────────────────────┴────────────────────────┐   │
 │   │ heimdall                                       │   │
-│   │  • Telegram Bot Controller (src/bot.mjs)       │   │
+│   │  • Telegram adapter + web UI on 127.0.0.1:8787 │   │
 │   │  • Headless Claude Code CLI                    │   │
 │   │  • Toolchain: Docker, Kubectl, Helm, Git, Py   │   │
 │   └───────────────────────┬────────────────────────┘   │
@@ -34,6 +36,7 @@ A self-contained DevOps & engineering agent powered by **Claude Code CLI** and d
 ## Features
 
 - **ChatOps via Telegram**: Command Claude Code from mobile or desktop Telegram using long-polling (no open ports or webhooks required).
+- **Web chat on your tailnet**: Same agent in the browser. One password, optional Tailscale login allowlist, and a Compose sidecar that serves HTTPS only inside the tailnet. The web port is loopback and is not published on the host.
 - **Gemini via Bifrost**: Routes Claude Code through local Bifrost sidecar to Google Gemini models (`gemini-3.8-flash`, `gemini-4-argon`).
 - **DevOps Toolchain**: Pre-installed `docker`, `kubectl`, `helm 3`, `node 22`, `git`, and `python3`.
 - **Host Git Mounting**: Mounts your repository from host (`HOST_REPO_PATH`).
@@ -55,12 +58,13 @@ cp .env.example .env
 ```
 
 Edit `.env` with your credentials:
-- `TELEGRAM_BOT_TOKEN`: From [@BotFather](https://t.me/botfather).
+- `TELEGRAM_BOT_TOKEN`: From [@BotFather](https://t.me/botfather). Leave empty to run the web UI only.
 - `ALLOWED_TELEGRAM_USER_IDS`: Your numeric ID from [@userinfobot](https://t.me/userinfobot).
 - `GOOGLE_API_KEY`: Your Gemini API key.
 - `HOST_REPO_PATH`: Path to your checked-out repository on the host.
 - `GIT_PAT`: Personal Access Token for Git push/pull.
 - `KUBECONFIG_BASE64`: Cluster kubeconfig (`cat ~/.kube/config | base64 | tr -d '\n'`) or mount `~/.kube` in `docker-compose.yml`.
+- `WEB_PASSWORD_HASH` and `TS_AUTHKEY`: Only for the web chat. Generate the hash with `./hash-password.sh` before encrypting `.env`. See [Web chat](#web-chat).
 
 ### 2. Encrypt Secrets & Start
 
@@ -81,6 +85,26 @@ Stop stack:
 ```bash
 ./stop.sh
 ```
+
+### Web chat
+
+Set the hash and auth key in `.env` before `./encrypt-env.sh`. The web UI runs beside Telegram, and each channel keeps its own Claude sessions.
+
+```bash
+./hash-password.sh
+# Paste the printed scrypt: line into WEB_PASSWORD_HASH
+
+# Optional: only these Tailscale logins may try the password
+# WEB_ALLOWED_LOGINS=you@example.com
+
+# Reusable auth key from https://login.tailscale.com/admin/settings/keys
+# TS_AUTHKEY=tskey-auth-...
+# TS_HOSTNAME=heimdall
+```
+
+`./start.sh` launches the Tailscale sidecar when both `WEB_PASSWORD_HASH` and `TS_AUTHKEY` are set. Open `https://<TS_HOSTNAME>.<your-tailnet>.ts.net` and sign in. The same slash commands (`/new`, `/model`, `/cancel`, `/status`, …) work in the composer.
+
+Do not publish port 8787. Tailscale Serve is the only path to the page, and Funnel stays off.
 
 Upgrade images and restart (keeps volumes):
 ```bash

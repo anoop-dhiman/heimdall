@@ -1,15 +1,15 @@
 {
   "name": "heimdall",
   "version": "1.0.0",
-  "description": "Heimdall: Telegram bot for remote headless Claude Code execution with Bifrost, Docker, Kubernetes, and Git",
+  "description": "Heimdall: Telegram and tailnet web UI for remote headless Claude Code execution with Bifrost, Docker, Kubernetes, and Git",
   "type": "module",
-  "main": "src/bot.mjs",
+  "main": "src/index.mjs",
   "repository": {
     "type": "git",
     "url": "https://github.com/anoop-dhiman/heimdall.git"
   },
   "scripts": {
-    "start": "node src/bot.mjs"
+    "start": "node src/index.mjs"
   },
   "dependencies": {
     "telegraf": "^4.16.3"

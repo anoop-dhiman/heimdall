@@ -1,113 +1,16 @@
 import assert from 'node:assert';
-import { EventEmitter } from 'node:events';
+import { applyStreamLine, createStreamState, resolveOutput } from '../src/runtime.mjs';
 
 console.log('🧪 Running Heimdall Stream Parser Test Suite...\n');
 
-// ---------------------------------------------------------------------------
-// Extracted parser logic matching src/bot.mjs
-// ---------------------------------------------------------------------------
 function parseClaudeStreamEvents(lines) {
-  let finalResultText = '';
-  let latestAssistantText = '';
-  const allAssistantTexts = [];
-  let streamedText = '';
-  let nonJsonOutput = '';
-  let detectedSessionId = null;
-  const toolCalls = [];
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-
-    try {
-      const event = JSON.parse(trimmed);
-
-      // Session ID
-      if (event.session_id) detectedSessionId = event.session_id;
-      else if (event.sessionId) detectedSessionId = event.sessionId;
-      else if (event.session?.id) detectedSessionId = event.session.id;
-
-      // 1. Tool use
-      if (event.type === 'tool_use' || event.type === 'tool_call') {
-        toolCalls.push({ name: event.name || event.tool || 'Tool', input: event.input });
-      } else if (event.type === 'content_block_start' && event.content_block?.type === 'tool_use') {
-        toolCalls.push({ name: event.content_block.name || 'Tool', input: event.content_block.input });
-      }
-
-      // 2. Assistant message events
-      if (event.type === 'assistant' && event.message?.content) {
-        let turnText = '';
-        const blocks = Array.isArray(event.message.content) ? event.message.content : [event.message.content];
-        for (const block of blocks) {
-          if (block.type === 'text' && block.text) {
-            turnText += block.text;
-          } else if (block.type === 'tool_use') {
-            toolCalls.push({ name: block.name || 'Tool', input: block.input });
-          }
-        }
-        if (turnText.trim()) {
-          latestAssistantText = turnText.trim();
-          allAssistantTexts.push(turnText.trim());
-        }
-      }
-
-      // 3. Direct content arrays
-      if (Array.isArray(event.content)) {
-        let blockText = '';
-        for (const block of event.content) {
-          if (block.type === 'text' && block.text) {
-            blockText += block.text;
-          } else if (block.type === 'tool_use') {
-            toolCalls.push({ name: block.name || 'Tool', input: block.input });
-          }
-        }
-        if (blockText.trim()) {
-          latestAssistantText = blockText.trim();
-          allAssistantTexts.push(blockText.trim());
-        }
-      }
-
-      // 4. Streaming deltas
-      if (event.type === 'stream_event') {
-        const streamDelta = event.event?.delta;
-        if (streamDelta?.text) {
-          streamedText += streamDelta.text;
-        }
-      } else if (event.type === 'content_block_delta' && event.delta?.text) {
-        streamedText += event.delta.text;
-      } else if (event.type === 'text' && event.text) {
-        streamedText += event.text;
-      }
-
-      // 5. Final result event
-      if (event.type === 'result') {
-        if (typeof event.result === 'string' && event.result.trim()) {
-          finalResultText = event.result.trim();
-        } else if (event.result?.text && typeof event.result.text === 'string') {
-          finalResultText = event.result.text.trim();
-        }
-        if (event.session_id) detectedSessionId = event.session_id;
-      }
-    } catch {
-      nonJsonOutput += trimmed + '\n';
-    }
-  }
-
-  // Priority selection
-  let outputText = '';
-  if (finalResultText && finalResultText.trim()) {
-    outputText = finalResultText.trim();
-  } else if (latestAssistantText && latestAssistantText.trim()) {
-    outputText = latestAssistantText.trim();
-  } else if (allAssistantTexts.length > 0) {
-    outputText = allAssistantTexts.join('\n\n').trim();
-  } else if (streamedText && streamedText.trim()) {
-    outputText = streamedText.trim();
-  } else if (nonJsonOutput && nonJsonOutput.trim()) {
-    outputText = nonJsonOutput.trim();
-  }
-
-  return { outputText, toolCalls, detectedSessionId };
+  const state = createStreamState();
+  for (const line of lines) applyStreamLine(state, line);
+  return {
+    outputText: resolveOutput(state),
+    toolCalls: state.toolCalls,
+    detectedSessionId: state.detectedSessionId,
+  };
 }
 
 // ---------------------------------------------------------------------------

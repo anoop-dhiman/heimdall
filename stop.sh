@@ -8,6 +8,6 @@ echo "================================================="
 echo " Stopping Heimdall Stack"
 echo "================================================="
 
-docker compose down "$@"
+docker compose --profile web down "$@"
 
 echo "[+] Heimdall containers have been stopped and removed."

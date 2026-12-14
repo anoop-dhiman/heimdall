@@ -155,6 +155,12 @@ else
 fi
 
 cd /workspace
+
+# The Tailscale auth key is for the sidecar only. Drop it before the agent starts
+# so a Claude session cannot read it from the environment. WEB_PASSWORD_HASH stays;
+# the web server compares passwords against it.
+unset TS_AUTHKEY
+
 echo "================================================="
 echo " Environment ready. Executing CMD: $@"
 echo "================================================="
