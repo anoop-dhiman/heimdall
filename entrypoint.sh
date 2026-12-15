@@ -7,9 +7,6 @@ USER_HOME="${HOME:-/home/node}"
 if command -v sudo >/dev/null 2>&1; then
     sudo mkdir -p "$USER_HOME/.claude" "$USER_HOME/.docker" /tmp/kube-cache 2>/dev/null || true
     sudo chown -R "$(id -u):$(id -g)" "$USER_HOME/.claude" "$USER_HOME/.docker" /tmp/kube-cache 2>/dev/null || true
-    # Directory for the web UI's Unix socket (a volume shared with the proxy)
-    sudo mkdir -p /run/heimdall 2>/dev/null || true
-    sudo chown "$(id -u):$(id -g)" /run/heimdall 2>/dev/null || true
     if [ -S "/var/run/docker.sock" ]; then
         sudo chmod 666 /var/run/docker.sock 2>/dev/null || true
     fi
@@ -96,17 +93,19 @@ if [ -n "$GIT_PAT" ]; then
     fi
 
     # Container-isolated credential file
-    cat <<EOF > "$USER_HOME/.git-credentials"
+    ( umask 077
+      cat <<EOF > "$USER_HOME/.git-credentials"
 https://${GIT_USERNAME:-x-access-token}:${GIT_PAT}@${REPO_HOST}
 EOF
+    )
     chmod 600 "$USER_HOME/.git-credentials"
 
     # Configure helper globally for container user
     git config --global credential.helper "store --file $USER_HOME/.git-credentials"
     git config --global credential.useHttpPath true
 
-    # Add rewrite rule in $USER_HOME/.gitconfig for HTTPS URLs targeting this host
-    git config --global url."https://${GIT_USERNAME:-x-access-token}:${GIT_PAT}@${REPO_HOST}/".insteadOf "https://${REPO_HOST}/"
+    # No URL rewrite with the token inside: git prints rewritten URLs (git remote -v, error
+    # messages), which would put the token into transcripts. The credential helper is enough.
 
     echo "[git] Container-only GIT_PAT configured for host: ${REPO_HOST} (zero host leakage)"
 else

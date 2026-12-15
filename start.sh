@@ -3,7 +3,6 @@ set -eo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
-"$SCRIPT_DIR/require-certs.sh"
 
 ENC_FILE=".env.enc"
 ENV_FILE=".env"

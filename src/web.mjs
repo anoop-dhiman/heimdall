@@ -1,59 +1,49 @@
 import http from 'node:http';
-import fs from 'node:fs';
-import path from 'node:path';
-import { randomBytes } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
-import { verifyPassword } from './auth.mjs';
 import { describeModel, MODEL_PATTERN, truncateString } from './runtime.mjs';
+import { ChannelError, createChannelServer } from './channel.mjs';
 
-const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
-const COOKIE = 'heimdall_session';
-const MAX_LOGIN_BODY = 4096;
 const MAX_PROMPT_BODY = 100_000;
-const srcDir = path.dirname(fileURLToPath(import.meta.url));
-const uiPath = path.join(srcDir, 'web-ui.html');
-const markdownPath = path.join(srcDir, 'markdown.mjs');
-
 const PRINCIPAL = 'web:operator';
+const MAX_SEALED_BODY = 200_000;
+const SEALED_PATHS = new Set(['/api/open1', '/api/open2', '/api/sealed', '/api/stream']);
+// The local client runs from a file, so its origin is "null". Every answer is sealed or
+// carries no information, so allowing any origin exposes nothing: a page without the
+// secret cannot produce a message the server accepts.
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Max-Age': '600',
+};
 
+// Reads a request body up to `limit` bytes. A body over the limit is discarded as it arrives and
+// the request fails with a client error, so the caller can still answer it (with a bare 400).
+// Only a body far past the limit gets the connection cut.
+const DISCARD_LIMIT = 4_000_000;
 function readBody(req, limit) {
   return new Promise((resolve, reject) => {
-    const chunks = [];
+    let chunks = [];
     let size = 0;
+    let tooLarge = false;
     req.on('data', (chunk) => {
       size += chunk.length;
       if (size > limit) {
-        reject(Object.assign(new Error('Body is too large.'), { status: 413 }));
-        req.destroy();
+        tooLarge = true;
+        chunks = [];
+        if (size > limit + DISCARD_LIMIT) {
+          reject(Object.assign(new Error('Body is too large.'), { status: 413 }));
+          req.destroy();
+        }
         return;
       }
       chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('end', () => {
+      if (tooLarge) reject(Object.assign(new Error('Body is too large.'), { status: 413 }));
+      else resolve(Buffer.concat(chunks).toString('utf8'));
+    });
     req.on('error', reject);
   });
-}
-
-function readJson(req, limit) {
-  return readBody(req, limit).then((raw) => {
-    if (!raw) return {};
-    try {
-      return JSON.parse(raw);
-    } catch {
-      throw Object.assign(new Error('Expected JSON.'), { status: 400 });
-    }
-  });
-}
-
-function cookies(req) {
-  const out = {};
-  const header = req.headers.cookie || '';
-  for (const part of header.split(';')) {
-    const idx = part.indexOf('=');
-    if (idx === -1) continue;
-    out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
-  }
-  return out;
 }
 
 function send(res, status, body, extra = {}) {
@@ -63,10 +53,27 @@ function send(res, status, body, extra = {}) {
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
-    'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'none'; frame-ancestors 'none'",
     ...extra,
   });
   res.end(payload);
+}
+
+// Every failure looks the same from outside: a bare 400 (the request was not acceptable, for
+// whatever reason) or a bare 500 (something broke here), with no body and no content type.
+// The reason is not sent, so a caller learns nothing about the service, and a refused login,
+// a stale channel, a bad message, and an unknown path cannot be told apart by their answer.
+function fail(res, status = 400) {
+  if (res.headersSent) {
+    res.end();
+    return;
+  }
+  res.writeHead(status >= 500 ? 500 : 400, {
+    'Content-Length': 0,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+  });
+  res.end();
 }
 
 function sendJson(res, status, body, extra = {}) {
@@ -76,61 +83,20 @@ function sendJson(res, status, body, extra = {}) {
   });
 }
 
-function cookieHeader(value, maxAge, secure) {
-  const parts = [
-    `${COOKIE}=${encodeURIComponent(value)}`,
-    'HttpOnly',
-    'SameSite=Strict',
-    'Path=/',
-    `Max-Age=${maxAge}`,
-  ];
-  if (secure) parts.splice(2, 0, 'Secure');
-  return parts.join('; ');
-}
-
-export function startWeb(coordinator, options = {}) {
-  const passwordHash = options.passwordHash ?? process.env.WEB_PASSWORD_HASH;
-  if (!passwordHash) {
-    return Promise.reject(new Error('WEB_PASSWORD_HASH is not set.'));
+export async function startWeb(coordinator, options = {}) {
+  // Heimdall serves no page and no plain API. It speaks only the sealed protocol, and the
+  // client is a local file (src/build-client.mjs). Sign-in is OPAQUE, so the server holds no
+  // password, no hash of one, and no cookie or session store.
+  const opaqueSetup = (options.opaque?.setup ?? process.env.WEB_OPAQUE_SETUP ?? '').toString().trim();
+  const opaqueRecord = (options.opaque?.record ?? process.env.WEB_OPAQUE_RECORD ?? '').toString().trim();
+  if (!opaqueSetup || !opaqueRecord) {
+    throw new Error('WEB_OPAQUE_SETUP and WEB_OPAQUE_RECORD are required. Create them with ./set-secret.sh.');
   }
-  // With a socket path the server opens no TCP port at all.
-  const socketPath = options.socketPath ?? (process.env.WEB_SOCKET || '').trim();
+  const channelServer = await createChannelServer({ setup: opaqueSetup, record: opaqueRecord });
   const host = options.host ?? process.env.WEB_BIND ?? '127.0.0.1';
   const port = options.port ?? Number(process.env.WEB_PORT || 8787);
-  const secureCookie = options.secureCookie ?? process.env.WEB_SECURE_COOKIE !== '0';
-  const readPage = () => fs.readFileSync(uiPath, 'utf8');
-  const sessions = new Map();
   const clients = new Map();
   const attempts = new Map();
-
-  function currentSession(req) {
-    const id = cookies(req)[COOKIE];
-    if (!id) return null;
-    const record = sessions.get(id);
-    if (!record) return null;
-    if (record.expires <= Date.now()) {
-      sessions.delete(id);
-      return null;
-    }
-    return { id, ...record };
-  }
-
-  function requireUser(req, res) {
-    const record = currentSession(req);
-    if (!record) {
-      sendJson(res, 401, { error: 'Sign in required.' });
-      return null;
-    }
-    return { principal: PRINCIPAL, sessionId: record.id };
-  }
-
-  function requireHeader(req, res) {
-    if (req.headers['x-heimdall-request'] !== '1') {
-      sendJson(res, 400, { error: 'Missing request header.' });
-      return false;
-    }
-    return true;
-  }
 
   function view(principal) {
     const snap = coordinator.snapshot(principal);
@@ -148,10 +114,9 @@ export function startWeb(coordinator, options = {}) {
   function fanout(principal, event, data) {
     const set = clients.get(principal);
     if (!set || set.size === 0) return;
-    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const res of set) {
+    for (const client of set) {
       try {
-        res.write(payload);
+        client.send(event, data);
       } catch {}
     }
   }
@@ -352,8 +317,29 @@ export function startWeb(coordinator, options = {}) {
     return Boolean(row && row.lockedUntil > Date.now());
   }
 
+  // OPAQUE: a wrong secret is noticed by the client, so the server never sees a failed proof.
+  // Every login start therefore counts as a guess, and a finished login gives it back.
+  function refundAttempt(key) {
+    const row = attempts.get(key);
+    if (row && row.fails > 0) row.fails -= 1;
+  }
+
+  // Old misses stop counting after a while, and idle rows are dropped so the table cannot grow
+  // without bound.
+  const ATTEMPT_MEMORY_MS = 10 * 60_000;
+  function pruneAttempts() {
+    const t = Date.now();
+    for (const [key, row] of attempts) {
+      if (row.lockedUntil <= t && t - row.last > ATTEMPT_MEMORY_MS) attempts.delete(key);
+    }
+  }
+
   function recordFailure(key) {
-    const row = attempts.get(key) || { fails: 0, lockedUntil: 0 };
+    const t = Date.now();
+    if (attempts.size > 1000) pruneAttempts();
+    const row = attempts.get(key) || { fails: 0, lockedUntil: 0, last: t };
+    if (t - row.last > ATTEMPT_MEMORY_MS) row.fails = 0;
+    row.last = t;
     row.fails += 1;
     if (row.fails >= 8) {
       row.lockedUntil = Date.now() + 60_000;
@@ -362,150 +348,156 @@ export function startWeb(coordinator, options = {}) {
     attempts.set(key, row);
   }
 
+  // Registers a live-update client (a sealed stream) and drops it on close.
+  // Cleanup hangs off the response: it closes whenever the connection ends, including for
+  // POST streams whose request body was already read.
+  function attachClient(principal, client, res, ping) {
+    let set = clients.get(principal);
+    if (!set) {
+      set = new Set();
+      clients.set(principal, set);
+    }
+    if (set.size >= 8) {
+      const oldest = set.values().next().value;
+      set.delete(oldest);
+      try { oldest.end(); } catch {}
+    }
+    set.add(client);
+    const beat = setInterval(() => {
+      try { ping(); } catch {}
+    }, 20000);
+    res.on('close', () => {
+      clearInterval(beat);
+      set.delete(client);
+    });
+  }
+
+  // One operation of the sealed protocol. A channel only exists after a completed OPAQUE
+  // login, so every operation here is already authenticated.
+  async function sealedOperation(channel, message) {
+    const body = message.body && typeof message.body === 'object' ? message.body : {};
+    switch (message.op) {
+      case 'logout':
+        channelServer.close(channel);
+        return { status: 200, body: { ok: true } };
+      case 'bootstrap':
+        return { status: 200, body: view(PRINCIPAL) };
+      case 'prompt': {
+        const text = typeof body.text === 'string' ? body.text.trim() : '';
+        if (!text || text.length > MAX_PROMPT_BODY) return { status: 400, body: { error: 'Message is empty or too long.' } };
+        return { status: 200, body: acceptText(PRINCIPAL, text) };
+      }
+      default:
+        return { status: 404, body: { error: 'Not found.' } };
+    }
+  }
+
+  async function handleSealed(req, res, pathname) {
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, { ...CORS, 'Cache-Control': 'no-store' });
+      res.end();
+      return;
+    }
+    if (req.method !== 'POST') {
+      fail(res);
+      return;
+    }
+    const plain = { 'Content-Type': 'text/plain; charset=utf-8' };
+    try {
+      if (pathname === '/api/open1') {
+        const key = loginKey(req);
+        if (tooManyAttempts(key)) throw new ChannelError(429, 'Too many attempts. Wait a minute.');
+        recordFailure(key);
+        sendJson(res, 200, channelServer.open1(await readBody(req, 8192)));
+        return;
+      }
+      if (pathname === '/api/open2') {
+        channelServer.open2(await readBody(req, 8192));
+        refundAttempt(loginKey(req));
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      const { channel, ctr, message } = channelServer.openRequest(await readBody(req, MAX_SEALED_BODY));
+
+      if (pathname === '/api/sealed') {
+        const result = await sealedOperation(channel, message);
+        send(res, 200, channelServer.sealResponse(channel, ctr, result), plain);
+        return;
+      }
+
+      // /api/stream: sealed event frames, one per line, kept open.
+      if (message.op !== 'events') {
+        fail(res);
+        return;
+      }
+      const stream = channelServer.openStream(channel, ctr);
+      res.writeHead(200, {
+        ...plain,
+        'Cache-Control': 'no-store',
+        'X-Accel-Buffering': 'no',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      const client = {
+        send(event, data) {
+          res.write(stream.seal({ e: event, d: data }));
+        },
+        end() {
+          res.end();
+        },
+      };
+      channel.streams.add(client);
+      res.on('close', () => channel.streams.delete(client));
+      attachClient(PRINCIPAL, client, res, () => client.send('ping', null));
+      client.send('snapshot', view(PRINCIPAL));
+    } catch (err) {
+      if (!(err instanceof ChannelError)) throw err;
+      fail(res);
+    }
+  }
+
   async function handle(req, res) {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     const pathname = url.pathname;
 
-    if (req.method === 'GET' && pathname === '/') {
-      send(res, 200, readPage(), { 'Content-Type': 'text/html; charset=utf-8' });
+    // The local client runs from a file, so its Origin is "null". A page on a real website
+    // always carries its own origin; refuse those before they can use up sign-in attempts.
+    const origin = req.headers.origin;
+    if (origin !== undefined && origin !== 'null') {
+      fail(res);
       return;
     }
 
-    if (req.method === 'GET' && pathname === '/markdown.mjs') {
-      send(res, 200, fs.readFileSync(markdownPath, 'utf8'), {
-        'Content-Type': 'text/javascript; charset=utf-8',
-      });
+    for (const [name, value] of Object.entries(CORS)) res.setHeader(name, value);
+    if (SEALED_PATHS.has(pathname)) {
+      await handleSealed(req, res, pathname);
       return;
     }
-
-    if (req.method === 'POST' && pathname === '/api/login') {
-      if (!requireHeader(req, res)) return;
-      const key = loginKey(req);
-      if (tooManyAttempts(key)) {
-        sendJson(res, 429, { error: 'Too many attempts. Wait a minute.' });
-        return;
-      }
-      const body = await readJson(req, MAX_LOGIN_BODY);
-      const password = typeof body.password === 'string' ? body.password : '';
-      const ok = await verifyPassword(password, passwordHash);
-      if (!ok) {
-        recordFailure(key);
-        sendJson(res, 401, { error: 'Wrong password.' });
-        return;
-      }
-      attempts.delete(key);
-      const id = randomBytes(32).toString('base64url');
-      sessions.set(id, { expires: Date.now() + SESSION_TTL_MS });
-      sendJson(res, 200, { ok: true }, {
-        'Set-Cookie': cookieHeader(id, Math.floor(SESSION_TTL_MS / 1000), secureCookie),
-      });
-      return;
-    }
-
-    if (req.method === 'POST' && pathname === '/api/logout') {
-      if (!requireHeader(req, res)) return;
-      const record = currentSession(req);
-      if (record) sessions.delete(record.id);
-      sendJson(res, 200, { ok: true }, { 'Set-Cookie': cookieHeader('', 0, secureCookie) });
-      return;
-    }
-
-    if (req.method === 'GET' && pathname === '/api/bootstrap') {
-      const user = requireUser(req, res);
-      if (!user) return;
-      sendJson(res, 200, view(user.principal));
-      return;
-    }
-
-    if (req.method === 'GET' && pathname === '/api/events') {
-      const user = requireUser(req, res);
-      if (!user) return;
-      res.writeHead(200, {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-store',
-        Connection: 'keep-alive',
-        'X-Content-Type-Options': 'nosniff',
-      });
-      res.write(`event: snapshot\ndata: ${JSON.stringify(view(user.principal))}\n\n`);
-      let set = clients.get(user.principal);
-      if (!set) {
-        set = new Set();
-        clients.set(user.principal, set);
-      }
-      if (set.size >= 8) {
-        const oldest = set.values().next().value;
-        set.delete(oldest);
-        try { oldest.end(); } catch {}
-      }
-      set.add(res);
-      const beat = setInterval(() => {
-        try { res.write(': ping\n\n'); } catch {}
-      }, 20000);
-      req.on('close', () => {
-        clearInterval(beat);
-        set.delete(res);
-      });
-      return;
-    }
-
-    if (req.method === 'POST' && pathname === '/api/prompt') {
-      if (!requireHeader(req, res)) return;
-      const user = requireUser(req, res);
-      if (!user) return;
-      const body = await readJson(req, MAX_PROMPT_BODY);
-      const text = typeof body.text === 'string' ? body.text.trim() : '';
-      if (!text) {
-        sendJson(res, 400, { error: 'Message is empty.' });
-        return;
-      }
-      sendJson(res, 200, acceptText(user.principal, text));
-      return;
-    }
-
-    sendJson(res, 404, { error: 'Not found.' });
+    fail(res);
   }
 
   const server = http.createServer((req, res) => {
     handle(req, res).catch((err) => {
-      if (res.headersSent) return;
-      const status = err.status || 500;
-      sendJson(res, status, { error: status === 500 ? 'Request failed.' : err.message });
+      // A problem with the request (bad JSON, too large) is a 400; anything else is a 500.
+      // Only the log gets the reason.
+      const clientError = err && err.status >= 400 && err.status < 500;
+      if (!clientError) console.error(`[web] Request failed: ${err && err.message}`);
+      fail(res, clientError ? 400 : 500);
     });
   });
+  // Slow or stalled clients cannot hold connections open indefinitely.
+  server.headersTimeout = 10_000;
+  server.requestTimeout = 30_000;
+  server.maxConnections = 256;
+  // A request that is not valid HTTP gets the same bare answer, not Node's default.
+  server.on('clientError', (err, socket) => {
+    if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+    else socket.destroy();
+  });
+
+  console.log('[web] Serving the sealed protocol only; sign in with the local client.');
 
   return new Promise((resolve, reject) => {
     server.once('error', reject);
-
-    if (socketPath) {
-      // A crash or restart leaves the old socket file behind. Replace a stale
-      // socket, but never delete anything else.
-      try {
-        const existing = fs.lstatSync(socketPath);
-        if (!existing.isSocket()) {
-          reject(new Error(`${socketPath} exists and is not a socket.`));
-          return;
-        }
-        fs.unlinkSync(socketPath);
-      } catch (err) {
-        if (err.code !== 'ENOENT') {
-          reject(err);
-          return;
-        }
-      }
-      server.listen(socketPath, () => {
-        // The proxy runs as another user. The directory is a volume shared with
-        // that one container, so the socket must be connectable by it.
-        fs.chmodSync(socketPath, 0o666);
-        console.log(`[web] Listening on unix:${socketPath}`);
-        resolve({
-          server,
-          port: null,
-          host: socketPath,
-          close: () => new Promise((done) => server.close(() => done())),
-        });
-      });
-      return;
-    }
 
     server.listen(port, host, () => {
       const address = server.address();

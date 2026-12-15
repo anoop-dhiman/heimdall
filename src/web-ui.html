@@ -360,13 +360,13 @@
 </head>
 <body>
   <div id="login" class="gate">
-    <form id="login-form" method="post" action="/api/login">
+    <form id="login-form">
       <h1 class="word">Heimdall</h1>
       <div class="theme" role="group" aria-label="Theme">
         <button type="button" data-theme="light" aria-pressed="true">Light</button>
         <button type="button" data-theme="dark" aria-pressed="false">Dark</button>
       </div>
-      <p class="lede">Sign in and send work to the workspace. Claude runs it with the tools on this machine.</p>
+      <p id="lede" class="lede">Sign in and send work to the workspace. Claude runs it with the tools on this machine.</p>
       <label class="field" for="password">Password</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required>
       <button class="send" type="submit">Sign in</button>
@@ -396,7 +396,11 @@
   </div>
 
   <script type="module">
-    import { parseMarkdown, safeHref } from '/markdown.mjs';
+    import { parseMarkdown, safeHref } from './markdown.mjs';
+    /* @local-client */
+    // This file is a template. src/build-client.mjs inlines the scripts above and defines
+    // HEIMDALL_LOCAL; the server never serves it. Everything goes through the sealed channel.
+    const local = createLocalTransport({ baseUrl: HEIMDALL_LOCAL.baseUrl });
     const themeKey = 'heimdall-theme';
     function applyTheme(theme) {
       document.documentElement.dataset.theme = theme;
@@ -470,16 +474,11 @@
     let lastState = { messages: [], sessions: [], running: false };
 
     function api(path, body) {
-      return fetch(path, {
-        method: body ? 'POST' : 'GET',
-        headers: body
-          ? { 'Content-Type': 'application/json', 'X-Heimdall-Request': '1' }
-          : {},
-        body: body ? JSON.stringify(body) : undefined,
-      }).then(async (res) => {
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || 'Request failed.');
-        return data;
+      // The channel lives only in this page's memory. When it ends (server restart, twelve
+      // hours, or a reload), the next request says so and we go back to the sign-in form.
+      return local.request(path, body).catch((err) => {
+        if (err && err.code === 'auth') leaveApp();
+        throw err;
       });
     }
 
@@ -696,41 +695,46 @@
       return lastState.messages || [];
     }
 
+    function leaveApp() {
+      if (source) source.close();
+      appView.hidden = true;
+      loginView.hidden = false;
+    }
+
     function connect() {
       if (source) source.close();
-      source = new EventSource('/api/events');
-      source.addEventListener('snapshot', (event) => {
-        const state = JSON.parse(event.data);
-        applySnapshot(state);
-      });
-      source.addEventListener('tool', (event) => {
-        tools.push(JSON.parse(event.data));
-        if (tools.length > 20) tools = tools.slice(-20);
-        render(Object.assign({}, lastState, {
-          running: true,
-          messages: currentMessages(),
-          live: { tools, streamedText: draft },
-        }));
-      });
-      source.addEventListener('delta', (event) => {
-        draft = JSON.parse(event.data).text || '';
-        render(Object.assign({}, lastState, { running: true }));
-      });
-      source.addEventListener('done', () => {
-        tools = [];
-        draft = '';
-      });
-      source.onerror = () => {
-        api('/api/bootstrap').catch(() => {
+      source = local.subscribe({
+        snapshot(state) {
+          applySnapshot(state);
+        },
+        tool(tool) {
+          tools.push(tool);
+          if (tools.length > 20) tools = tools.slice(-20);
+          render(Object.assign({}, lastState, {
+            running: true,
+            messages: currentMessages(),
+            live: { tools, streamedText: draft },
+          }));
+        },
+        delta(data) {
+          draft = data.text || '';
+          render(Object.assign({}, lastState, { running: true }));
+        },
+        done() {
+          tools = [];
+          draft = '';
+        },
+      }, () => {
+        api('api/bootstrap').catch(() => {
           source.close();
           appView.hidden = true;
           loginView.hidden = false;
         });
-      };
+      });
     }
 
     async function sendText(text) {
-      const data = await api('/api/prompt', { text });
+      const data = await api('api/prompt', { text });
       tools = data.running && data.live ? data.live.tools || [] : [];
       draft = data.running && data.live ? data.live.streamedText || '' : '';
       applySnapshot(data);
@@ -739,7 +743,7 @@
     async function showApp() {
       loginView.hidden = true;
       appView.hidden = false;
-      const data = await api('/api/bootstrap');
+      const data = await api('api/bootstrap');
       applySnapshot(data);
       connect();
       promptEl.focus();
@@ -749,11 +753,17 @@
       queueEl.textContent = err.message;
     }
 
+    {
+      const target = new URL(HEIMDALL_LOCAL.baseUrl);
+      document.getElementById('lede').textContent =
+        'Sign in to ' + target.host + target.pathname.replace(/\/$/, '') + '. Your password never leaves this page, and everything you send is encrypted with a key derived from it.';
+    }
+
     document.getElementById('login-form').addEventListener('submit', async (event) => {
       event.preventDefault();
       loginError.textContent = '';
       try {
-        await api('/api/login', { password: document.getElementById('password').value });
+        await api('api/login', { password: document.getElementById('password').value });
         document.getElementById('password').value = '';
         await showApp();
       } catch (err) {
@@ -958,7 +968,7 @@
     cancelBtn.addEventListener('click', () => sendText('/cancel').catch(note));
 
     document.getElementById('logout').addEventListener('click', async () => {
-      await api('/api/logout', {});
+      await api('api/logout', {});
       if (source) source.close();
       appView.hidden = true;
       loginView.hidden = false;
@@ -968,7 +978,7 @@
       stick = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 80;
     });
 
-    api('/api/bootstrap').then(() => showApp()).catch(() => {
+    api('api/bootstrap').then(() => showApp()).catch((err) => {
       loginView.hidden = false;
       appView.hidden = true;
     });

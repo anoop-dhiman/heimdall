@@ -41,4 +41,25 @@ const partial = parseMarkdown('Hello `code`\n\n```\nnot closed');
 assert.strictEqual(partial[1].type, 'code');
 assert.strictEqual(partial[1].text, 'not closed');
 
+// Hostile input cannot hang or crash rendering.
+{
+  const started = Date.now();
+  parseMarkdown('['.repeat(100_000));
+  parseMarkdown('[a'.repeat(50_000) + '](');
+  assert.ok(Date.now() - started < 3000, 'runs of "[" are not quadratic');
+
+  const deepQuote = parseMarkdown('> '.repeat(5000) + 'x');
+  assert.strictEqual(deepQuote[0].type, 'quote');
+  let depth = 0;
+  for (let node = deepQuote[0]; node && node.type === 'quote'; node = node.blocks[0]) depth += 1;
+  assert.ok(depth <= 9, 'quote nesting is capped');
+
+  const nested = parseMarkdown('*a '.repeat(20_000) + 'a* '.repeat(20_000));
+  assert.ok(Array.isArray(nested), 'deep emphasis never throws');
+
+  const huge = parseMarkdown('x'.repeat(300_000));
+  assert.strictEqual(huge.length, 1);
+  assert.strictEqual(huge[0].type, 'paragraph');
+}
+
 console.log('✅ Markdown parser tests passed');

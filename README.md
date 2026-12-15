@@ -1,27 +1,23 @@
 # Heimdall 🛡️⚡
 
-A self-contained DevOps & engineering agent powered by **Claude Code CLI**, driven from a password-protected web chat. This branch (`minimal-web`) has no Telegram and no Tailscale: the web UI is the only way in, it is served only over HTTPS with **mandatory client certificates**, and the page loads nothing from the internet (no CDN, no web fonts), so it fits an isolated network. Claude's own model calls go through the Bifrost sidecar, which needs to reach your Gemini endpoint. Use it to inspect Kubernetes clusters, build & push Docker images, edit code, and deploy Helm charts.
+A self-contained DevOps & engineering agent powered by **Claude Code CLI**, driven from a web chat that runs from a local file on your machine. This branch (`minimal-web`) has no Telegram and no Tailscale. Every message is sealed end to end under a key derived from one secret you type, so the network path in between does not have to be trusted, and nothing is loaded from the internet (no CDN, no web fonts). Claude's own model calls go through the Bifrost sidecar, which needs to reach your Gemini endpoint. Use it to inspect Kubernetes clusters, build & push Docker images, edit code, and deploy Helm charts.
 
 ---
 
 ## Architecture
 
 ```text
-   Browser with a client certificate
+   Local client file (opened from disk, holds no secret)
                   │
-                  │ HTTPS (mutual TLS)
+                  │ sealed messages: OPAQUE sign-in, then AES-256-GCM
+                  │ (carried by any web server you put in front)
                   ▼
 ┌────────────────────────────────────────────────────────┐
 │ Docker Compose Stack                                   │
 │                                                        │
 │   ┌────────────────────────────────────────────────┐   │
-│   │ proxy (Caddy)                                  │   │
-│   │  Published on WEB_HOST_BIND:8443               │   │
-│   │  Rejects clients without a certificate         │   │
-│   └───────────────────────┬────────────────────────┘   │
-│                           ▼  Unix socket (volume)      │
-│   ┌────────────────────────────────────────────────┐   │
-│   │ heimdall (web UI on a socket, no web port)     │   │
+│   │ heimdall                                       │   │
+│   │  • Sealed protocol on WEB_HOST_BIND:8787       │   │
 │   │  • Headless Claude Code CLI                    │   │
 │   │  • Toolchain: Docker, Kubectl, Helm, Git, Py   │   │
 │   └───────────┬────────────────────────┬───────────┘   │
@@ -35,14 +31,14 @@ A self-contained DevOps & engineering agent powered by **Claude Code CLI**, driv
                     Mounted Workspace & Cluster Resources
 ```
 
-The proxy reaches Heimdall through a Unix socket in a volume that only these two containers mount (read-only for the proxy). Heimdall opens no web port on any network, so no other container can connect to it, and the two restart independently. Heimdall talks to Bifrost over the Compose network, and Bifrost cannot reach the web UI.
+Heimdall serves no page and no plain API: only the four sealed-protocol paths, and every failure is a bare `400` or `500`. It has no TLS of its own. Bind it to loopback (the default) and let a web server you already run carry it, or use any other path you like; the sealed channel does not depend on what carries it. Heimdall talks to Bifrost over the Compose network.
 
 ---
 
 ## Features
 
-- **Web chat**: One password (stored only as a scrypt hash), session commands in the composer, markdown replies, light and dark themes.
-- **Two locks on the door**: A browser needs a certificate from your private CA to even complete the TLS handshake, and then the password to sign in.
+- **Web chat**: One secret (the server stores no password and no hash of it), session commands in the composer, markdown replies, light and dark themes, all in a local client file.
+- **End-to-end secret**: One secret signs you in and derives the keys that seal every message. The server stores no password and no hash of it.
 - **Gemini via Bifrost**: Routes Claude Code through the local Bifrost sidecar to Google Gemini models (`gemini-3.8-flash`, `gemini-4-argon`).
 - **DevOps Toolchain**: Pre-installed `docker`, `kubectl`, `helm 3`, `node 22`, `git`, and `python3`.
 - **Host Git Mounting**: Mounts your repository from the host (`HOST_REPO_PATH`).
@@ -62,40 +58,20 @@ cd heimdall/
 git switch minimal-web
 
 cp .env.example .env
-./hash-password.sh
-# Paste the printed scrypt: line into WEB_PASSWORD_HASH
+./set-secret.sh
+# Paste the two printed lines (WEB_OPAQUE_SETUP, WEB_OPAQUE_RECORD) into .env
 ```
 
 Edit `.env` with your settings:
-- `WEB_PASSWORD_HASH`: Required. Heimdall does not start without it.
+- `WEB_OPAQUE_SETUP` and `WEB_OPAQUE_RECORD`: Required. Heimdall does not start without both. See "Local client and end-to-end encryption" below.
 - `GOOGLE_API_KEY`: Your Gemini API key.
 - `HOST_REPO_PATH`: Path to your checked-out repository on the host.
 - `GIT_PAT`: Personal Access Token for Git push/pull.
 - `KUBECONFIG_BASE64`: Cluster kubeconfig (`cat ~/.kube/config | base64 | tr -d '\n'`) or mount `~/.kube` in `docker-compose.yml`.
 
-### 2. Create the certificates (required)
+Heimdall is published on `WEB_HOST_BIND:WEB_HOST_PORT`, which defaults to `127.0.0.1:8787` (this machine only). Set `WEB_HOST_BIND` to an internal interface address only if your web server runs on another host. Never publish it on a public interface. Anyone who can sign in can run commands with the tools in this container, including the mounted Docker socket and kubeconfig.
 
-`./start.sh` and `./upgrade.sh` refuse to run until these exist.
-
-```bash
-# A private CA and a server certificate for every name or address you will type in the browser
-./gen-certs.sh init heimdall.internal 10.0.0.5
-
-# One certificate per person or device; prints the import password once
-./gen-certs.sh client anoop-laptop
-```
-
-Files land in `certs/` (gitignored). On each browser machine:
-1. Trust `certs/ca.crt` as a root certificate, so the browser accepts the server certificate.
-2. Import `certs/client-<name>.p12` with the password the script printed, so the browser can present it.
-
-Then open `https://<name>:8443`. A browser without the certificate cannot get past the handshake.
-
-The proxy is published on `WEB_HOST_BIND:WEB_HOST_PORT`, which defaults to `127.0.0.1:8443` (this machine only). Set `WEB_HOST_BIND` to an internal interface address to serve other hosts. Never publish it on a public interface. Anyone who gets in can run commands with the tools in this container, including the mounted Docker socket and kubeconfig.
-
-Keep `certs/ca.key` somewhere safe. It signs new client certificates, and the running stack never reads it. To lock out a lost device, move `certs/` aside and run both commands again, then re-import the new certificates.
-
-### 3. Encrypt Secrets & Start
+### 2. Encrypt Secrets & Start
 
 ```bash
 # Encrypt .env -> .env.enc and shred plaintext file
@@ -131,20 +107,61 @@ To edit credentials later:
 ### Run without Docker
 
 ```bash
-./hash-password.sh
-WEB_PASSWORD_HASH='scrypt:…' WEB_SECURE_COOKIE=0 node src/index.mjs
+./set-secret.sh          # prints WEB_OPAQUE_SETUP and WEB_OPAQUE_RECORD
+WEB_OPAQUE_SETUP='…' WEB_OPAQUE_RECORD='…' node src/index.mjs
 ```
 
-This listens on plain HTTP at `127.0.0.1:8787` with no proxy and no client certificate, so use it for development on your own machine only. It uses the `claude` on your `PATH`. `WORKSPACE_DIR` (default `/workspace`) is where Claude works, and `SESSIONS_DIR` (default `~/.claude`) holds the session list.
+This listens on plain HTTP at `127.0.0.1:8787` and serves only the sealed protocol, on your own machine (build a client with `node src/build-client.mjs http://127.0.0.1:8787/`). It uses the `claude` on your `PATH`. `WORKSPACE_DIR` (default `/workspace`) is where Claude works, and `SESSIONS_DIR` (default `~/.claude`) holds the session list.
 
 ---
 
-## Sign-in protection
+## Putting a web server in front
 
-- Client certificates are checked by the proxy before any request reaches Heimdall. Only TLS 1.3 is accepted. TLS 1.3 encrypts the client certificate during the handshake, so its name is not visible on the wire. The server name the browser asks for (for example `heimdall.internal`) is still visible.
-- The login cookie is `HttpOnly`, `Secure`, and `SameSite=Strict`, lasts 12 hours, and is held in memory, so a restart signs everyone out.
-- Eight wrong passwords lock sign-in for a minute. Behind the proxy every client shares one address, so the lockout applies to everyone for that minute.
-- State-changing requests must carry the `X-Heimdall-Request` header.
+Heimdall needs nothing from the web server except a path. For example, to reach it at `https://example.com/heimdall/web/` from nginx, which already terminates TLS for the domain:
+
+```nginx
+location /heimdall/web/ {
+    proxy_pass http://127.0.0.1:8787/;
+}
+```
+
+The trailing slash removes the prefix. No other setting is needed: the live stream is not buffered (Heimdall marks it `X-Accel-Buffering: no`) and pings every 20 seconds, which stays under nginx's default read timeout. If nginx runs on another host, set `WEB_HOST_BIND` to an internal address on the Heimdall host. Then build the client with the public address: `./build-client.sh https://example.com/heimdall/web/`.
+
+What to expect on a shared domain:
+
+- The web server's TLS settings apply, and it sees sizes, timing and addresses, but never content.
+- Other pages on the same domain cannot use your session: there is no cookie, and the channel keys live only in the local client file. They could still send login attempts, which count toward the lockout.
+- Nothing in front of Heimdall checks who is calling, so anyone who can reach the path can start sign-in attempts (see "Guessing").
+
+---
+
+## Local client and end-to-end encryption
+
+TLS only protects each hop. A web server that terminates TLS in front of Heimdall, or a proxy your employer trusts on your machine, can read everything. The sealed channel protects the two ends instead, so the transport does not have to be trusted.
+
+**One secret, no password on the server.** You choose one secret. It signs you in and it derives the keys that seal every message. Heimdall stores no password, no hash of it, and no key made from it. It stores two values from OPAQUE ([RFC 9807](https://www.rfc-editor.org/rfc/rfc9807)): its own OPAQUE keys (`WEB_OPAQUE_SETUP`) and a registration record (`WEB_OPAQUE_RECORD`) that only your secret can open. OPAQUE is an augmented password-authenticated key exchange. The secret never leaves your browser, not even blinded in a form the server could test guesses against. Both sides prove they know the secret, and the proof also yields a fresh 512-bit session key. The client checks the server's proof before it sends its own, so a server that does not hold your registration is refused before anything testable is sent.
+
+From that session key, HKDF-SHA-256 derives separate keys for each direction and for the event stream. Every message is sealed with AES-256-GCM under a key per direction and a counter, so altered, replayed, reordered, or removed messages are rejected. Messages are padded to 512-byte blocks, and every call goes to one path, so the wire shows neither what you sent nor which operation it was. The OPAQUE implementation is [`@serenity-kit/opaque`](https://github.com/serenity-kit/opaque) (Rust, compiled to WebAssembly, with a published security review), vendored unmodified in `src/vendor/` with its hash in `OPAQUE-SOURCE.txt`. The glue code (framing, counters, lockout) is this repository's and has not been independently reviewed.
+
+**Why the client is a local file.** The page's JavaScript would otherwise arrive over the transport you do not trust, and whoever sits in the middle could swap it for code that captures your secret. The local client is one HTML file you keep on your machine. Heimdall never serves it, and its content-security policy allows only its own scripts and one server address. It holds no secret, so it needs no special care beyond not letting someone replace it.
+
+1. `./set-secret.sh` asks for your secret twice (12 characters or more, without echo) and prints `WEB_OPAQUE_SETUP=...` and `WEB_OPAQUE_RECORD=...`. Put both lines in `.env` and run `docker compose up -d --build heimdall`. Heimdall now serves no page and no plain API. To change the secret later, run `./set-secret.sh --rotate`, which keeps the setup and prints a new record.
+2. `./build-client.sh https://example.com/heimdall/web/` writes `heimdall-client.html` with the server address inside and nothing else that is private.
+3. Open that file from disk and type your secret. A channel lasts 12 hours or until Heimdall restarts or you sign out; reloading the page asks for the secret again, because nothing is kept in the browser.
+
+The server address can be a path on a shared domain (see the section above). The web server forwards the sealed messages; it sees sizes and timing, not content.
+
+**Guessing.** A guess can only be tested by running a login against Heimdall, and only the client can tell whether it worked. So every login start counts as an attempt and only a finished login gives it back: eight wrong secrets lock sign-in for a minute. The lockout is shared by everyone (a web server in front hides who is calling), so anyone who can reach the path can keep you locked out, and the number of guesses anyone can try is limited to about eight a minute in total. If that matters, restrict who can reach the path (an allowlist or a network boundary at the web server). Offline guessing is only possible for someone who obtains both `WEB_OPAQUE_SETUP` and `WEB_OPAQUE_RECORD` (a copy of `.env` has both), so keep `.env` private and use a long secret. The key stretching (Argon2id, 64 MiB) slows each guess further.
+
+What this does not hide: message sizes (in 512-byte steps), timing, and the two addresses. It does not protect a machine that is already compromised, or the leg from Heimdall to Google.
+
+---
+
+## Sign-in and error behavior
+
+- There is no cookie, no session store, and no password or hash on the server. A signed-in channel exists only in memory, lasts 12 hours, and ends when Heimdall restarts.
+- Eight login starts that do not finish lock sign-in for a minute. A web server in front hides who is calling, so the lockout applies to everyone for that minute.
+- Errors say nothing about the service. Heimdall answers every failure with a bare `400` (the request was not acceptable, for any reason) or `500` (something broke), with no body and no content type. A wrong secret, a locked sign-in, a stale session, a bad message, and an unknown path all look the same. The reason goes only to the server log, and never includes message text. Inside the sealed channel the client's own messages (for example "Wrong password") are produced in your browser, not sent by the server.
 - Message text is kept out of the logs. The spawn line shows `<prompt: N chars>`, and failed starts log the error message only. The text is still stored in the chat history and visible to `ps` inside the container while Claude runs.
 - There is one operator account and one set of sessions, stored in `web-sessions.json` inside the `claude_sessions` volume.
 

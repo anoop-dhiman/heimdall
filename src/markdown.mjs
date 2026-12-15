@@ -111,7 +111,8 @@ export function parseInlines(text) {
     }
 
     if (text[i] === '[') {
-      const match = text.slice(i).match(/^\[([^\]\n]+)\]\(([^)\s]+)\)/);
+      LINK.lastIndex = i;
+      const match = LINK.exec(text);
       if (match) {
         flush();
         nodes.push({ type: 'link', text: match[1], href: match[2] });
@@ -157,7 +158,25 @@ function paragraphLines(lines, start) {
   return { text: body.join('\n'), next: i };
 }
 
+// Link labels and targets have a length limit so a run of "[" cannot make every one scan to the end.
+const LINK = /\[([^\]\n]{1,300})\]\(([^)\s]{1,2000})\)/y;
+const MAX_MARKDOWN_CHARS = 200_000;
+const MAX_QUOTE_DEPTH = 8;
+
+// Reply text can be shaped by whatever Claude read (a file, a log, a web page), so rendering it
+// must not be able to hang or crash the page. Oversized or pathological input is shown as plain text.
 export function parseMarkdown(source) {
+  const text = String(source || '');
+  const plain = () => [{ type: 'paragraph', inlines: [{ type: 'text', text }] }];
+  if (text.length > MAX_MARKDOWN_CHARS) return plain();
+  try {
+    return parseBlocks(text, 0);
+  } catch {
+    return plain();
+  }
+}
+
+function parseBlocks(source, depth) {
   const lines = String(source || '').replace(/\r\n/g, '\n').split('\n');
   const blocks = [];
   let i = 0;
@@ -205,7 +224,11 @@ export function parseMarkdown(source) {
         quote.push(lines[i].replace(/^>\s?/, ''));
         i += 1;
       }
-      blocks.push({ type: 'quote', blocks: parseMarkdown(quote.join('\n')) });
+      const inner = quote.join('\n');
+      blocks.push({
+        type: 'quote',
+        blocks: depth >= MAX_QUOTE_DEPTH ? [{ type: 'paragraph', inlines: [{ type: 'text', text: inner }] }] : parseBlocks(inner, depth + 1),
+      });
       continue;
     }
 

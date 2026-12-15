@@ -1,0 +1,11 @@
+src/vendor/opaque.mjs is an unmodified copy of esm/index.js from the npm package
+@serenity-kit/opaque 1.1.0 (MIT, see opaque.LICENSE). It implements OPAQUE (RFC 9807)
+on top of Meta's opaque-ke compiled to WebAssembly, with Argon2id key stretching.
+The WebAssembly is embedded in the file, so there are no other dependencies.
+
+  package integrity (npm): sha512-Y6v/+hRMn0MdMEk5+/ArM0vPIiFfFEbdTZc7oAx+cWyvGODGezAQ/sMjXBVogf7NsS9z9EV0Ve5paZCVULuedw==
+  file SHA-256:            1e8d56383a77948e453085b6d4f52dcb9645f8bfff32395738b63d3a2e2fcb52
+
+To check it:   shasum -a 256 src/vendor/opaque.mjs
+To re-fetch:   npm pack @serenity-kit/opaque@1.1.0, extract, and compare esm/index.js.
+The server and the local client both load this one file, so they always agree.

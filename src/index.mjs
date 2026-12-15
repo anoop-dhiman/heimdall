@@ -6,8 +6,8 @@ const workspaceDir = process.env.WORKSPACE_DIR || '/workspace';
 const claudePath = process.env.CLAUDE_PATH || 'claude';
 const sessionsDir = process.env.SESSIONS_DIR || path.join(process.env.HOME || '/home/node', '.claude');
 
-if (!(process.env.WEB_PASSWORD_HASH || '').trim()) {
-  console.error('FATAL: WEB_PASSWORD_HASH is not set. Generate one with ./hash-password.sh.');
+if (!(process.env.WEB_OPAQUE_SETUP || '').trim() || !(process.env.WEB_OPAQUE_RECORD || '').trim()) {
+  console.error('FATAL: no sign-in is configured. Run ./set-secret.sh and add WEB_OPAQUE_SETUP and WEB_OPAQUE_RECORD to .env');
   process.exit(1);
 }
 

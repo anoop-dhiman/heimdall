@@ -41,12 +41,14 @@ export class SessionManager {
 
   sanitizeName(name) {
     if (!name) return '';
-    return name
+    const clean = name
       .trim()
       .toLowerCase()
       .replace(/[^a-z0-9_-]/g, '-')
       .replace(/-+/g, '-')
       .slice(0, 32);
+    // Session names are keys of a plain object: these would reach Object.prototype.
+    return RESERVED_NAMES.has(clean) ? `s-${clean}` : clean;
   }
 
   ensureChat(chatId) {
@@ -241,6 +243,23 @@ export function modelForLaunch(session) {
   const pinned = (session?.model || '').trim();
   if (pinned) return pinned;
   return envDefaultModel();
+}
+
+const RESERVED_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+
+// Values the agent process must not see. Claude runs with a shell tool and, under prompt
+// injection, could print its environment into a transcript or a model request. Each of these
+// is only needed by the container's entrypoint (which has already used it), or by another
+// service. WEB_OPAQUE_* in particular would let someone who reads it guess the sign-in secret offline.
+const AGENT_ENV_DENY = new Set(['GIT_PAT', 'DOCKER_PASSWORD', 'KUBECONFIG_BASE64', 'GOOGLE_API_KEY', 'BIFROST_ENCRYPTION_KEY']);
+
+export function agentEnv(source = process.env) {
+  const env = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (AGENT_ENV_DENY.has(key) || key.startsWith('WEB_OPAQUE_')) continue;
+    env[key] = value;
+  }
+  return { ...env, CI: 'true', FORCE_COLOR: '0' };
 }
 
 export function describeModel(session) {
@@ -681,11 +700,7 @@ export function createCoordinator({ sessionsFile, workspaceDir, claudePath, labe
     try {
       child = spawn(claudePath, args, {
         cwd: workspaceDir,
-        env: {
-          ...process.env,
-          CI: 'true',
-          FORCE_COLOR: '0',
-        },
+        env: agentEnv(process.env),
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (err) {

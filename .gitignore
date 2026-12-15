@@ -6,3 +6,8 @@ node_modules
 .claude
 .env.local
 certs/
+heimdall-client*.html
+.env.*
+!.env.example
+*.pem
+*.key
