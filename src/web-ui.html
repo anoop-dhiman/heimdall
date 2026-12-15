@@ -14,9 +14,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <title>Heimdall</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&family=Literata:opsz,wght@7..72,460;7..72,650&display=swap" rel="stylesheet">
   <style>
     :root {
       --field: #e4eef0;
@@ -124,125 +121,14 @@
     #app {
       height: 100dvh;
       display: grid;
-      grid-template-columns: 17.5rem minmax(0, 1fr);
+      grid-template-columns: minmax(0, 1fr);
       grid-template-rows: auto minmax(0, 1fr) auto;
       grid-template-areas:
-        "rail head"
-        "rail log"
-        "rail compose";
+        "head"
+        "log"
+        "compose";
     }
-    .rail {
-      grid-area: rail;
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-      padding: 1.3rem 1.1rem 1rem;
-      background: var(--rail);
-    }
-    .rail .word { font-size: 1.85rem; margin: 0; }
-    .rail-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.5rem;
-    }
-    .rail-body {
-      display: flex;
-      flex-direction: column;
-      flex: 1;
-      min-height: 0;
-    }
-    .rail-toggle {
-      color: var(--spruce);
-      font-weight: 600;
-      padding: 0.15rem 0 0.15rem 0.45rem;
-      border-left: 3px solid var(--spruce);
-    }
-    #app.rail-collapsed { grid-template-columns: 4.25rem minmax(0, 1fr); }
-    #app.rail-collapsed .rail {
-      align-items: center;
-      padding-left: 0.45rem;
-      padding-right: 0.45rem;
-    }
-    #app.rail-collapsed .rail-head { justify-content: center; }
-    #app.rail-collapsed .word,
-    #app.rail-collapsed .rail-body { display: none; }
-    #app.rail-collapsed .rail-toggle {
-      border-left: 0;
-      padding-left: 0;
-    }
-    .who { color: var(--muted); margin: 0.7rem 0 1.2rem; min-height: 1.2em; font-size: 0.92rem; }
-    .rail h2 {
-      font-family: Literata, Georgia, serif;
-      font-size: 1.15rem;
-      font-weight: 650;
-      margin: 0;
-    }
-    .sessions-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin: 0 0 0.45rem;
-    }
-    .plus {
-      width: 1.8rem;
-      height: 1.8rem;
-      display: grid;
-      place-items: center;
-      color: var(--spruce);
-      font-size: 1.45rem;
-      font-weight: 400;
-      line-height: 1;
-    }
-    .new-session { margin: 0 0 0.55rem; }
-    .new-session input { background: var(--field); }
-    .sessions {
-      overflow: auto;
-      display: flex;
-      flex-direction: column;
-      gap: 0.15rem;
-      margin: 0 0 0.8rem;
-      min-height: 0;
-    }
-    .session-row { display: flex; align-items: stretch; gap: 0.25rem; }
-    .session {
-      flex: 1;
-      min-width: 0;
-      text-align: left;
-      padding: 0.45rem 0.45rem 0.45rem 0.7rem;
-      border-left: 3px solid transparent;
-      border-radius: 0;
-    }
-    .session span {
-      display: block;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .session.active {
-      border-left-color: var(--spruce);
-      color: var(--spruce);
-      font-weight: 600;
-    }
-    @media (hover: hover) {
-      .session-row .ghost { opacity: 0; }
-      .session-row:hover .ghost,
-      .session-row:focus-within .ghost { opacity: 1; }
-    }
-    .ghost {
-      color: var(--muted);
-      padding: 0.35rem 0.4rem;
-      font-size: 0.85rem;
-    }
-    .queue { color: var(--spruce); font-size: 0.92rem; margin: 0.2rem 0 0; min-height: 1.2em; }
-    .rail-foot {
-      margin-top: auto;
-      padding-top: 1rem;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.75rem;
-    }
+    .queue { color: var(--spruce); font-size: 0.92rem; margin: 0; }
     .signout { color: var(--muted); }
     .theme-toggle {
       color: var(--spruce);
@@ -256,8 +142,21 @@
       background: var(--paper);
       padding: 1.15rem 1.6rem 0.4rem;
       display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+    .sheet-title {
+      display: flex;
       align-items: baseline;
       gap: 0.8rem;
+      min-width: 0;
+    }
+    .sheet-tools {
+      display: flex;
+      align-items: center;
+      gap: 0.9rem;
+      flex: none;
     }
     .active-name {
       font-family: Literata, Georgia, serif;
@@ -448,23 +347,7 @@
     @media (max-width: 800px) {
       .gate { padding: 10vh 1.3rem 3rem; }
       .word { font-size: 2.7rem; }
-      #app {
-        grid-template-columns: 1fr;
-        grid-template-rows: auto auto minmax(0, 1fr) auto;
-        grid-template-areas:
-          "rail"
-          "head"
-          "log"
-          "compose";
-      }
-      .rail { max-height: none; }
-      #app.rail-collapsed { grid-template-columns: 1fr; }
-      #app.rail-collapsed .rail {
-        flex-direction: row;
-        align-items: center;
-        padding: 0.7rem 1rem;
-      }
-      .sessions { max-height: 8.5rem; }
+      .sheet-head { flex-wrap: wrap; align-items: flex-start; }
       .sheet-head, .log, #composer { padding-left: 1rem; padding-right: 1rem; }
       #composer { grid-template-columns: 1fr auto; }
       #composer .stop { grid-column: 2; }
@@ -492,31 +375,16 @@
   </div>
 
   <div id="app" hidden>
-    <aside class="rail">
-      <div class="rail-head">
-        <p class="word">Heimdall</p>
-        <button id="rail-toggle" class="rail-toggle" type="button" aria-expanded="true" aria-controls="rail-body">Hide</button>
+    <header class="sheet-head">
+      <div class="sheet-title">
+        <h2 id="active-name" class="active-name">default</h2>
+        <p id="running-flag" class="working" hidden>Working</p>
+        <p id="queue" class="queue"></p>
       </div>
-      <div id="rail-body" class="rail-body">
-      <p id="who" class="who"></p>
-      <div class="sessions-head">
-        <h2>Sessions</h2>
-        <button id="add-session" class="plus" type="button" aria-expanded="false" aria-controls="new-session" aria-label="New session">+</button>
-      </div>
-      <form id="new-session" class="new-session" hidden>
-        <input id="session-name" type="text" placeholder="Name this session" aria-label="New session name" maxlength="32">
-      </form>
-      <div id="sessions" class="sessions"></div>
-      <p id="queue" class="queue"></p>
-      <div class="rail-foot">
+      <div class="sheet-tools">
         <button id="logout" class="signout" type="button">Sign out</button>
         <button id="theme-toggle" class="theme-toggle" type="button" aria-pressed="false">Light</button>
       </div>
-      </div>
-    </aside>
-    <header class="sheet-head">
-      <h2 id="active-name" class="active-name">default</h2>
-      <p id="running-flag" class="working" hidden>Working</p>
     </header>
     <div id="log" class="log" role="log" aria-live="polite"></div>
     <form id="composer">
@@ -555,31 +423,20 @@
       try { localStorage.setItem(themeKey, theme); } catch {}
       applyTheme(theme);
     });
-    const railKey = 'heimdall-rail';
-    const railToggle = document.getElementById('rail-toggle');
-    function applyRail(collapsed) {
-      document.getElementById('app').classList.toggle('rail-collapsed', collapsed);
-      railToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-      railToggle.textContent = collapsed ? 'Show' : 'Hide';
-      railToggle.setAttribute('aria-label', collapsed ? 'Show sessions' : 'Hide sessions');
-    }
-    try { applyRail(localStorage.getItem(railKey) === 'collapsed'); } catch {}
-    railToggle.addEventListener('click', () => {
-      const collapsed = !document.getElementById('app').classList.contains('rail-collapsed');
-      try { localStorage.setItem(railKey, collapsed ? 'collapsed' : 'open'); } catch {}
-      applyRail(collapsed);
-    });
     const loginView = document.getElementById('login');
     const appView = document.getElementById('app');
     const loginError = document.getElementById('login-error');
     const logEl = document.getElementById('log');
-    const whoEl = document.getElementById('who');
-    const sessionsEl = document.getElementById('sessions');
     const queueEl = document.getElementById('queue');
     const cancelBtn = document.getElementById('cancel');
     const promptEl = document.getElementById('prompt');
     const suggestEl = document.getElementById('suggest');
     const commands = [
+      { name: 'sessions', hint: 'List sessions' },
+      { name: 'new', hint: 'Create a session, or clear this one' },
+      { name: 'switch', hint: 'Open another session', arg: 'session' },
+      { name: 'delete', hint: 'Delete a session', arg: 'session' },
+      { name: 'current', hint: 'Show this session' },
       { name: 'model', hint: 'Show or pin the model', arg: 'model' },
       { name: 'compact', hint: 'Summarize this conversation' },
       { name: 'cancel', hint: 'Stop the running task' },
@@ -599,7 +456,6 @@
     let suggestItems = [];
     let suggestIndex = 0;
     let suggestClosed = false;
-    let railNotice = '';
     const activeNameEl = document.getElementById('active-name');
     const runningFlag = document.getElementById('running-flag');
     const starters = [
@@ -774,39 +630,12 @@
 
     function render(state) {
       lastState = state;
-      whoEl.textContent = state.login || '';
       activeNameEl.textContent = state.active && state.active.name ? state.active.name : 'default';
       runningFlag.hidden = !state.running;
       cancelBtn.hidden = !state.running;
       queueEl.textContent = state.queue && state.queue.length
         ? state.queue.length + ' waiting'
-        : railNotice;
-
-      sessionsEl.replaceChildren();
-      for (const session of state.sessions || []) {
-        const row = document.createElement('div');
-        row.className = 'session-row';
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = session.isActive ? 'session active' : 'session';
-        const name = document.createElement('span');
-        name.textContent = session.name;
-        button.appendChild(name);
-        button.addEventListener('click', () => {
-          if (!session.isActive) sendText('/switch ' + session.name);
-        });
-        const remove = document.createElement('button');
-        remove.type = 'button';
-        remove.className = 'ghost';
-        remove.textContent = 'Delete';
-        remove.addEventListener('click', () => {
-          if (window.confirm('Delete session ' + session.name + '?')) {
-            sendText('/delete ' + session.name);
-          }
-        });
-        row.append(button, remove);
-        sessionsEl.appendChild(row);
-      }
+        : '';
 
       const nearBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 80;
       logEl.replaceChildren();
@@ -867,19 +696,17 @@
       return lastState.messages || [];
     }
 
-    function connect(login) {
+    function connect() {
       if (source) source.close();
       source = new EventSource('/api/events');
       source.addEventListener('snapshot', (event) => {
         const state = JSON.parse(event.data);
-        state.login = login;
         applySnapshot(state);
       });
       source.addEventListener('tool', (event) => {
         tools.push(JSON.parse(event.data));
         if (tools.length > 20) tools = tools.slice(-20);
         render(Object.assign({}, lastState, {
-          login,
           running: true,
           messages: currentMessages(),
           live: { tools, streamedText: draft },
@@ -887,7 +714,7 @@
       });
       source.addEventListener('delta', (event) => {
         draft = JSON.parse(event.data).text || '';
-        render(Object.assign({}, lastState, { running: true, login }));
+        render(Object.assign({}, lastState, { running: true }));
       });
       source.addEventListener('done', () => {
         tools = [];
@@ -906,17 +733,15 @@
       const data = await api('/api/prompt', { text });
       tools = data.running && data.live ? data.live.tools || [] : [];
       draft = data.running && data.live ? data.live.streamedText || '' : '';
-      railNotice = data.quiet && data.ok === false ? data.reply || '' : '';
       applySnapshot(data);
     }
 
-    async function showApp(login) {
+    async function showApp() {
       loginView.hidden = true;
       appView.hidden = false;
       const data = await api('/api/bootstrap');
-      data.login = login || data.login;
       applySnapshot(data);
-      connect(data.login);
+      connect();
       promptEl.focus();
     }
 
@@ -928,9 +753,9 @@
       event.preventDefault();
       loginError.textContent = '';
       try {
-        const data = await api('/api/login', { password: document.getElementById('password').value });
+        await api('/api/login', { password: document.getElementById('password').value });
         document.getElementById('password').value = '';
-        await showApp(data.login);
+        await showApp();
       } catch (err) {
         loginError.textContent = err.message;
       }
@@ -959,9 +784,14 @@
           }));
       }
       const command = commands.find((item) => item.name === query.command);
-      if (!command || command.arg !== 'model') return [];
+      if (!command || !command.arg) return [];
       const prefix = query.arg.toLowerCase();
-      const choices = modelAliases;
+      const choices = command.arg === 'model'
+        ? modelAliases
+        : (lastState.sessions || []).map((session) => ({
+            name: session.name,
+            hint: session.isActive ? 'Active' : 'Saved',
+          }));
       return choices
         .filter((choice) => choice.name.toLowerCase().startsWith(prefix))
         .map((choice) => ({
@@ -1125,70 +955,6 @@
       hideSuggest();
     });
 
-    const newSessionForm = document.getElementById('new-session');
-    const sessionNameEl = document.getElementById('session-name');
-    const addSessionBtn = document.getElementById('add-session');
-
-    function setNewSessionOpen(open) {
-      newSessionForm.hidden = !open;
-      addSessionBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-      addSessionBtn.setAttribute('aria-label', open ? 'Add session' : 'New session');
-      if (!open) sessionNameEl.value = '';
-    }
-
-    async function createNamedSession(name) {
-      await sendText('/new ' + name);
-      const wanted = name
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9_-]/g, '-')
-        .replace(/-+/g, '-')
-        .slice(0, 32);
-      if ((lastState.sessions || []).some((session) => session.name === wanted)) {
-        setNewSessionOpen(false);
-      }
-    }
-
-    addSessionBtn.addEventListener('click', async () => {
-      if (newSessionForm.hidden) {
-        setNewSessionOpen(true);
-        sessionNameEl.focus();
-        return;
-      }
-      const name = sessionNameEl.value.trim();
-      if (!name) {
-        setNewSessionOpen(false);
-        return;
-      }
-      try {
-        await createNamedSession(name);
-      } catch (err) {
-        note(err);
-      }
-    });
-
-    newSessionForm.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      const name = sessionNameEl.value.trim();
-      if (!name) {
-        setNewSessionOpen(false);
-        return;
-      }
-      try {
-        await createNamedSession(name);
-      } catch (err) {
-        note(err);
-      }
-    });
-
-    sessionNameEl.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setNewSessionOpen(false);
-        addSessionBtn.focus();
-      }
-    });
-
     cancelBtn.addEventListener('click', () => sendText('/cancel').catch(note));
 
     document.getElementById('logout').addEventListener('click', async () => {
@@ -1202,7 +968,7 @@
       stick = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 80;
     });
 
-    api('/api/bootstrap').then((data) => showApp(data.login)).catch(() => {
+    api('/api/bootstrap').then(() => showApp()).catch(() => {
       loginView.hidden = false;
       appView.hidden = true;
     });

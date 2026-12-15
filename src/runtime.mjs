@@ -6,22 +6,6 @@ import { fileURLToPath } from 'node:url';
 
 const MESSAGE_LIMIT = 80;
 const MESSAGE_CHARS = 200_000;
-const SESSION_COMMAND = /^\/(sessions|switch|new|current|delete)(?:@\S+)?(?:\s|$)/i;
-
-function omitSessionCommands(messages) {
-  if (!Array.isArray(messages)) return [];
-  const kept = [];
-  for (let i = 0; i < messages.length; i++) {
-    const message = messages[i];
-    if (message && message.role === 'user' && SESSION_COMMAND.test(String(message.text || '').trim())) {
-      const next = messages[i + 1];
-      if (next && next.role === 'system') i += 1;
-      continue;
-    }
-    kept.push(message);
-  }
-  return kept;
-}
 
 export class SessionManager {
   constructor(filePath) {
@@ -36,18 +20,6 @@ export class SessionManager {
         const raw = fs.readFileSync(this.filePath, 'utf8');
         this.data = JSON.parse(raw);
         if (!this.data.chats) this.data.chats = {};
-        let dirty = false;
-        for (const chat of Object.values(this.data.chats)) {
-          for (const session of Object.values(chat.sessions || {})) {
-            if (!Array.isArray(session.messages)) continue;
-            const next = omitSessionCommands(session.messages);
-            if (next.length !== session.messages.length) {
-              session.messages = next;
-              dirty = true;
-            }
-          }
-        }
-        if (dirty) this.save();
       }
     } catch (err) {
       console.warn('[session-manager] Failed to load sessions, initializing fresh:', err.message);
@@ -257,7 +229,7 @@ export class SessionManager {
     const name = sessionName || chat.activeSession;
     const session = chat.sessions[name];
     if (!session || !Array.isArray(session.messages)) return [];
-    return omitSessionCommands(session.messages).map((m) => ({ role: m.role, text: m.text, at: m.at }));
+    return session.messages.map((m) => ({ role: m.role, text: m.text, at: m.at }));
   }
 }
 
@@ -701,7 +673,9 @@ export function createCoordinator({ sessionsFile, workspaceDir, claudePath, labe
     const startTime = Date.now();
     const state = createStreamState();
     let stderrBuffer = '';
-    console.log(`[${tag}] Spawning: ${claudePath} ${args.join(' ')} (cwd: ${workspaceDir})`);
+    // args[1] is the prompt. Keep message text out of the logs.
+    const loggedArgs = args.map((arg, index) => (index === 1 ? `<prompt: ${prompt.length} chars>` : arg));
+    console.log(`[${tag}] Spawning: ${claudePath} ${loggedArgs.join(' ')} (cwd: ${workspaceDir})`);
 
     let child;
     try {
@@ -796,7 +770,8 @@ export function createCoordinator({ sessionsFile, workspaceDir, claudePath, labe
     };
 
     child.on('error', (err) => {
-      console.error(`[${tag}] Process error:`, err);
+      // Node's error object carries spawnargs, which include the prompt. Log the message only.
+      console.error(`[${tag}] Process error: ${err.message}`);
       stderrBuffer += `${err.message}\n`;
     });
     child.on('close', (code, signal) => {

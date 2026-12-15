@@ -49,7 +49,6 @@ const web = await startWeb(coordinator, {
   passwordHash,
   host: '127.0.0.1',
   port: 0,
-  allowedLogins: [],
 });
 
 try {
@@ -57,6 +56,8 @@ try {
   assert.strictEqual(page.status, 200);
   assert.ok(page.body.includes('Sign in'));
   assert.ok(page.body.includes('Heimdall'));
+  assert.ok(!/https?:\/\//.test(page.body), 'page must not reference external hosts');
+  assert.ok(!/googleapis|gstatic/.test(page.headers['content-security-policy']));
 
   const missingHeader = await request(web.port, {
     method: 'POST',
@@ -80,11 +81,7 @@ try {
   const login = await request(web.port, {
     method: 'POST',
     path: '/api/login',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Heimdall-Request': '1',
-      'Tailscale-User-Login': 'ada@example.com',
-    },
+    headers: { 'Content-Type': 'application/json', 'X-Heimdall-Request': '1' },
     body: JSON.stringify({ password }),
   });
   assert.strictEqual(login.status, 200);
@@ -93,7 +90,6 @@ try {
 
   const authHeaders = {
     Cookie: cookie,
-    'Tailscale-User-Login': 'ada@example.com',
     'X-Heimdall-Request': '1',
     'Content-Type': 'application/json',
   };
@@ -107,8 +103,8 @@ try {
   assert.strictEqual(created.status, 200);
   const createdBody = JSON.parse(created.body);
   assert.strictEqual(createdBody.active.name, 'k8s-debug');
-  assert.strictEqual(createdBody.quiet, true);
-  assert.ok(!createdBody.messages.some((m) => /\/new|Created and switched/.test(m.text)));
+  assert.ok(createdBody.messages.some((m) => m.role === 'user' && m.text === '/new k8s debug'));
+  assert.ok(createdBody.messages.some((m) => m.role === 'system' && /Created and switched to k8s-debug/.test(m.text)));
 
   const pinned = await request(web.port, {
     method: 'POST',
@@ -121,16 +117,18 @@ try {
 
   const boot = await request(web.port, {
     path: '/api/bootstrap',
-    headers: { Cookie: cookie, 'Tailscale-User-Login': 'ada@example.com' },
+    headers: { Cookie: cookie },
   });
   assert.strictEqual(boot.status, 200);
-  assert.strictEqual(JSON.parse(boot.body).login, 'ada@example.com');
+  assert.strictEqual(JSON.parse(boot.body).active.name, 'k8s-debug');
 
-  const mismatch = await request(web.port, {
+  // A client-supplied identity header grants nothing and changes nothing.
+  const spoofed = await request(web.port, {
     path: '/api/bootstrap',
-    headers: { Cookie: cookie, 'Tailscale-User-Login': 'other@example.com' },
+    headers: { Cookie: cookie, 'Tailscale-User-Login': 'someone@example.com' },
   });
-  assert.strictEqual(mismatch.status, 401);
+  assert.strictEqual(spoofed.status, 200);
+  assert.strictEqual(JSON.parse(spoofed.body).active.name, 'k8s-debug');
 
   const loggedOut = await request(web.port, {
     method: 'POST',
@@ -141,53 +139,33 @@ try {
   assert.strictEqual(loggedOut.status, 200);
   const after = await request(web.port, {
     path: '/api/bootstrap',
-    headers: { Cookie: cookie, 'Tailscale-User-Login': 'ada@example.com' },
+    headers: { Cookie: cookie },
   });
   assert.strictEqual(after.status, 401);
 
   console.log('✅ Web login, session, and model tests passed');
+
+  const failHeaders = { 'Content-Type': 'application/json', 'X-Heimdall-Request': '1' };
+  let last = 0;
+  for (let i = 0; i < 9; i++) {
+    const res = await request(web.port, {
+      method: 'POST',
+      path: '/api/login',
+      headers: failHeaders,
+      body: JSON.stringify({ password: 'wrong ' + i }),
+    });
+    last = res.status;
+  }
+  assert.strictEqual(last, 429);
+  const locked = await request(web.port, {
+    method: 'POST',
+    path: '/api/login',
+    headers: failHeaders,
+    body: JSON.stringify({ password }),
+  });
+  assert.strictEqual(locked.status, 429);
+  console.log('✅ Login lockout tests passed');
 } finally {
   await web.close();
-}
-
-const restricted = createCoordinator({
-  sessionsFile: path.join(dir, 'restricted.json'),
-  workspaceDir: dir,
-  claudePath: 'claude',
-  label: 'restricted',
-});
-const gated = await startWeb(restricted, {
-  passwordHash,
-  host: '127.0.0.1',
-  port: 0,
-  allowedLogins: ['ada@example.com'],
-});
-try {
-  const denied = await request(gated.port, {
-    method: 'POST',
-    path: '/api/login',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Heimdall-Request': '1',
-      'Tailscale-User-Login': 'eve@example.com',
-    },
-    body: JSON.stringify({ password }),
-  });
-  assert.strictEqual(denied.status, 403);
-
-  const allowed = await request(gated.port, {
-    method: 'POST',
-    path: '/api/login',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Heimdall-Request': '1',
-      'Tailscale-User-Login': 'Ada@Example.com',
-    },
-    body: JSON.stringify({ password }),
-  });
-  assert.strictEqual(allowed.status, 200);
-  console.log('✅ Tailscale login allowlist tests passed');
-} finally {
-  await gated.close();
   fs.rmSync(dir, { recursive: true, force: true });
 }

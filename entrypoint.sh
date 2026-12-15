@@ -7,6 +7,9 @@ USER_HOME="${HOME:-/home/node}"
 if command -v sudo >/dev/null 2>&1; then
     sudo mkdir -p "$USER_HOME/.claude" "$USER_HOME/.docker" /tmp/kube-cache 2>/dev/null || true
     sudo chown -R "$(id -u):$(id -g)" "$USER_HOME/.claude" "$USER_HOME/.docker" /tmp/kube-cache 2>/dev/null || true
+    # Directory for the web UI's Unix socket (a volume shared with the proxy)
+    sudo mkdir -p /run/heimdall 2>/dev/null || true
+    sudo chown "$(id -u):$(id -g)" /run/heimdall 2>/dev/null || true
     if [ -S "/var/run/docker.sock" ]; then
         sudo chmod 666 /var/run/docker.sock 2>/dev/null || true
     fi
@@ -155,11 +158,6 @@ else
 fi
 
 cd /workspace
-
-# The Tailscale auth key is for the sidecar only. Drop it before the agent starts
-# so a Claude session cannot read it from the environment. WEB_PASSWORD_HASH stays;
-# the web server compares passwords against it.
-unset TS_AUTHKEY
 
 echo "================================================="
 echo " Environment ready. Executing CMD: $@"

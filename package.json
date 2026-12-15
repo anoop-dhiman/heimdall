@@ -1,7 +1,7 @@
 {
   "name": "heimdall",
   "version": "1.0.0",
-  "description": "Heimdall: Telegram and tailnet web UI for remote headless Claude Code execution with Bifrost, Docker, Kubernetes, and Git",
+  "description": "Heimdall: password-protected web UI for headless Claude Code execution with Bifrost, Docker, Kubernetes, and Git",
   "type": "module",
   "main": "src/index.mjs",
   "repository": {
@@ -10,9 +10,6 @@
   },
   "scripts": {
     "start": "node src/index.mjs"
-  },
-  "dependencies": {
-    "telegraf": "^4.16.3"
   },
   "engines": {
     "node": ">=22.0.0"

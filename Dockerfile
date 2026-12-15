@@ -62,15 +62,14 @@ RUN (groupmod -g ${GID} node 2>/dev/null || groupadd -g ${GID} node 2>/dev/null 
 # 7. Setup App directory
 WORKDIR /app
 COPY package.json ./
-RUN npm install --omit=dev
-
 COPY src ./src
 COPY entrypoint.sh ./
 RUN chmod +x /app/entrypoint.sh
 
 # 8. Setup Workspace and config directories for user 'node'
-RUN mkdir -p /workspace /home/node/.claude /home/node/.kube /home/node/.docker /tmp/kube-cache \
-    && chown -R node:node /app /workspace /home/node /tmp/kube-cache
+# /run/heimdall holds the web UI's Unix socket (a volume shared with the TLS proxy)
+RUN mkdir -p /workspace /home/node/.claude /home/node/.kube /home/node/.docker /tmp/kube-cache /run/heimdall \
+    && chown -R node:node /app /workspace /home/node /tmp/kube-cache /run/heimdall
 
 USER node
 ENV HOME=/home/node

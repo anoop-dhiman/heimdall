@@ -14,12 +14,7 @@ const srcDir = path.dirname(fileURLToPath(import.meta.url));
 const uiPath = path.join(srcDir, 'web-ui.html');
 const markdownPath = path.join(srcDir, 'markdown.mjs');
 
-function parseList(value) {
-  return String(value || '')
-    .split(',')
-    .map((item) => item.trim().toLowerCase())
-    .filter(Boolean);
-}
+const PRINCIPAL = 'web:operator';
 
 function readBody(req, limit) {
   return new Promise((resolve, reject) => {
@@ -68,7 +63,7 @@ function send(res, status, body, extra = {}) {
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
-    'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'none'; frame-ancestors 'none'",
+    'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'none'; frame-ancestors 'none'",
     ...extra,
   });
   res.end(payload);
@@ -98,7 +93,8 @@ export function startWeb(coordinator, options = {}) {
   if (!passwordHash) {
     return Promise.reject(new Error('WEB_PASSWORD_HASH is not set.'));
   }
-  const allowedLogins = options.allowedLogins ?? parseList(process.env.WEB_ALLOWED_LOGINS);
+  // With a socket path the server opens no TCP port at all.
+  const socketPath = options.socketPath ?? (process.env.WEB_SOCKET || '').trim();
   const host = options.host ?? process.env.WEB_BIND ?? '127.0.0.1';
   const port = options.port ?? Number(process.env.WEB_PORT || 8787);
   const secureCookie = options.secureCookie ?? process.env.WEB_SECURE_COOKIE !== '0';
@@ -106,19 +102,6 @@ export function startWeb(coordinator, options = {}) {
   const sessions = new Map();
   const clients = new Map();
   const attempts = new Map();
-
-  function tailscaleLogin(req) {
-    return String(req.headers['tailscale-user-login'] || '').trim().toLowerCase();
-  }
-
-  function access(req) {
-    const login = tailscaleLogin(req);
-    if (allowedLogins.length > 0 && !allowedLogins.includes(login)) {
-      return { ok: false, status: 403, error: login ? 'This Tailscale login is not allowed.' : 'Tailscale login header is missing.' };
-    }
-    const principal = `web:${login || 'operator'}`;
-    return { ok: true, login, principal };
-  }
 
   function currentSession(req) {
     const id = cookies(req)[COOKIE];
@@ -133,17 +116,12 @@ export function startWeb(coordinator, options = {}) {
   }
 
   function requireUser(req, res) {
-    const gate = access(req);
-    if (!gate.ok) {
-      sendJson(res, gate.status, { error: gate.error });
-      return null;
-    }
     const record = currentSession(req);
-    if (!record || record.principal !== gate.principal) {
+    if (!record) {
       sendJson(res, 401, { error: 'Sign in required.' });
       return null;
     }
-    return { ...gate, sessionId: record.id };
+    return { principal: PRINCIPAL, sessionId: record.id };
   }
 
   function requireHeader(req, res) {
@@ -204,7 +182,7 @@ export function startWeb(coordinator, options = {}) {
 
     if (cmd === 'help' || cmd === 'start') {
       return {
-        reply: 'Commands: /model [alias], /compact [focus], /cancel, /cancelall, /queue, /clearqueue, /status. Sessions are managed in the sidebar. Any other message is sent to Claude.',
+        reply: 'Commands: /sessions, /new [name], /switch <name>, /delete <name>, /current, /model [alias], /compact [focus], /cancel, /cancelall, /queue, /clearqueue, /status. Any other message is sent to Claude.',
       };
     }
 
@@ -310,13 +288,10 @@ export function startWeb(coordinator, options = {}) {
   function acceptText(principal, text) {
     const local = localCommand(principal, text);
     if (local) {
-      const quiet = /^\/(sessions|switch|new|current|delete)(?:@\S+)?(?:\s|$)/i.test(text.trim());
-      if (!quiet) {
-        note(principal, 'user', text);
-        note(principal, 'system', local.reply);
-      }
+      note(principal, 'user', text);
+      note(principal, 'system', local.reply);
       pushSnapshot(principal);
-      return { queued: false, reply: local.reply, quiet, ok: local.ok !== false, ...view(principal) };
+      return { queued: false, reply: local.reply, ok: local.ok !== false, ...view(principal) };
     }
 
     const active = coordinator.sessions.getActive(principal);
@@ -369,7 +344,7 @@ export function startWeb(coordinator, options = {}) {
   }
 
   function loginKey(req) {
-    return tailscaleLogin(req) || 'local';
+    return req.socket.remoteAddress || 'unknown';
   }
 
   function tooManyAttempts(key) {
@@ -405,11 +380,6 @@ export function startWeb(coordinator, options = {}) {
 
     if (req.method === 'POST' && pathname === '/api/login') {
       if (!requireHeader(req, res)) return;
-      const gate = access(req);
-      if (!gate.ok) {
-        sendJson(res, gate.status, { error: gate.error });
-        return;
-      }
       const key = loginKey(req);
       if (tooManyAttempts(key)) {
         sendJson(res, 429, { error: 'Too many attempts. Wait a minute.' });
@@ -425,8 +395,8 @@ export function startWeb(coordinator, options = {}) {
       }
       attempts.delete(key);
       const id = randomBytes(32).toString('base64url');
-      sessions.set(id, { principal: gate.principal, login: gate.login, expires: Date.now() + SESSION_TTL_MS });
-      sendJson(res, 200, { ok: true, login: gate.login || null }, {
+      sessions.set(id, { expires: Date.now() + SESSION_TTL_MS });
+      sendJson(res, 200, { ok: true }, {
         'Set-Cookie': cookieHeader(id, Math.floor(SESSION_TTL_MS / 1000), secureCookie),
       });
       return;
@@ -443,7 +413,7 @@ export function startWeb(coordinator, options = {}) {
     if (req.method === 'GET' && pathname === '/api/bootstrap') {
       const user = requireUser(req, res);
       if (!user) return;
-      sendJson(res, 200, { login: user.login || null, ...view(user.principal) });
+      sendJson(res, 200, view(user.principal));
       return;
     }
 
@@ -505,12 +475,41 @@ export function startWeb(coordinator, options = {}) {
 
   return new Promise((resolve, reject) => {
     server.once('error', reject);
+
+    if (socketPath) {
+      // A crash or restart leaves the old socket file behind. Replace a stale
+      // socket, but never delete anything else.
+      try {
+        const existing = fs.lstatSync(socketPath);
+        if (!existing.isSocket()) {
+          reject(new Error(`${socketPath} exists and is not a socket.`));
+          return;
+        }
+        fs.unlinkSync(socketPath);
+      } catch (err) {
+        if (err.code !== 'ENOENT') {
+          reject(err);
+          return;
+        }
+      }
+      server.listen(socketPath, () => {
+        // The proxy runs as another user. The directory is a volume shared with
+        // that one container, so the socket must be connectable by it.
+        fs.chmodSync(socketPath, 0o666);
+        console.log(`[web] Listening on unix:${socketPath}`);
+        resolve({
+          server,
+          port: null,
+          host: socketPath,
+          close: () => new Promise((done) => server.close(() => done())),
+        });
+      });
+      return;
+    }
+
     server.listen(port, host, () => {
       const address = server.address();
       console.log(`[web] Listening on http://${host}:${address.port}`);
-      if (allowedLogins.length > 0) {
-        console.log(`[web] Tailscale login allowlist: ${allowedLogins.join(', ')}`);
-      }
       resolve({
         server,
         port: address.port,

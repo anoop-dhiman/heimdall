@@ -26,7 +26,7 @@ services:
         max-file: "5"
 
   # ---------------------------------------------------------------------------
-  # Heimdall: DevOps Guardian (Telegram Controller + Claude Code CLI + Toolchains)
+  # Heimdall: DevOps Guardian (password-protected web UI + Claude Code CLI + Toolchains)
   # ---------------------------------------------------------------------------
   heimdall:
     build:
@@ -45,15 +45,12 @@ services:
     environment:
       - WORKSPACE_DIR=/workspace
       - NODE_ENV=production
-      # Telegram Bot Settings
-      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
-      - ALLOWED_TELEGRAM_USER_IDS=${ALLOWED_TELEGRAM_USER_IDS:-}
-      # Web UI. Loopback only; the Tailscale sidecar shares this network namespace.
-      # Port stays 8787 so config/tailscale/serve.json matches.
+      # Web UI. Listens on a Unix socket shared only with the proxy: there is no
+      # web port on any network, so no other container can reach it.
       - WEB_PASSWORD_HASH=${WEB_PASSWORD_HASH:-}
-      - WEB_ALLOWED_LOGINS=${WEB_ALLOWED_LOGINS:-}
-      - WEB_BIND=127.0.0.1
-      - WEB_PORT=8787
+      - WEB_SOCKET=/run/heimdall/web.sock
+      # The proxy terminates HTTPS, so the login cookie is always Secure.
+      - WEB_SECURE_COOKIE=1
       # Git PAT & Identity Settings
       - GIT_PAT=${GIT_PAT:-}
       - GIT_USER_NAME=${GIT_USER_NAME:-Heimdall Dev Agent}
@@ -87,6 +84,8 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       # Docker CLI credentials cache (docker login)
       - docker_data:/home/node/.docker
+      # Web UI socket, shared read-only with the proxy
+      - web_socket:/run/heimdall
     # Required for Docker socket operations
     security_opt:
       - no-new-privileges:false
@@ -97,30 +96,39 @@ services:
         max-file: "5"
 
   # ---------------------------------------------------------------------------
-  # Tailscale Serve: HTTPS on the tailnet, proxying to Heimdall's loopback UI.
-  # Started only when TS_AUTHKEY and WEB_PASSWORD_HASH are both set (profile web).
-  # Shares Heimdall's network namespace so the web port is not reachable from
-  # Bifrost or the host. Do not publish port 8787.
+  # TLS proxy: the only way to the web UI. TLS 1.3 only, with mandatory client
+  # certificates (mutual TLS) issued by ./gen-certs.sh. See config/Caddyfile.
   # ---------------------------------------------------------------------------
-  tailscale:
-    image: tailscale/tailscale:latest
-    container_name: heimdall-tailscale
-    hostname: ${TS_HOSTNAME:-heimdall}
-    network_mode: "service:heimdall"
+  proxy:
+    image: caddy:2
+    container_name: heimdall-proxy
+    restart: unless-stopped
     depends_on:
       - heimdall
-    profiles: ["web"]
-    environment:
-      TS_AUTHKEY: ${TS_AUTHKEY:-}
-      TS_AUTH_ONCE: "true"
-      TS_HOSTNAME: ${TS_HOSTNAME:-heimdall}
-      TS_STATE_DIR: /var/lib/tailscale
-      TS_SERVE_CONFIG: /config/serve.json
-      TS_USERSPACE: "true"
+    ports:
+      # Loopback by default. Set WEB_HOST_BIND to an internal address to serve other hosts.
+      - "${WEB_HOST_BIND:-127.0.0.1}:${WEB_HOST_PORT:-8443}:443"
     volumes:
-      - tailscale_state:/var/lib/tailscale
-      - ./config/tailscale:/config
-    restart: unless-stopped
+      - ./config/Caddyfile:/etc/caddy/Caddyfile:ro
+      - web_socket:/run/heimdall:ro
+      - ./certs/server.crt:/certs/server.crt:ro
+      - ./certs/server.key:/certs/server.key:ro
+      - ./certs/ca.crt:/certs/ca.crt:ro
+    read_only: true
+    tmpfs:
+      - /data
+      - /config
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "5"
 
 volumes:
   bifrost_data:
@@ -129,5 +137,5 @@ volumes:
     name: heimdall_claude_sessions
   docker_data:
     name: heimdall_docker_data
-  tailscale_state:
-    name: heimdall_tailscale_state
+  web_socket:
+    name: heimdall_web_socket

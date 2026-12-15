@@ -3,8 +3,7 @@ set -eo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
-# shellcheck source=compose.sh
-source "$SCRIPT_DIR/compose.sh"
+"$SCRIPT_DIR/require-certs.sh"
 
 ENC_FILE=".env.enc"
 ENV_FILE=".env"
@@ -48,8 +47,7 @@ if [ -f "$ENC_FILE" ]; then
     echo "[+] Passphrase accepted. Launching Heimdall stack..."
 
     # Pass the ephemeral in-memory env file to Docker Compose
-    compose_init "$TMP_ENV"
-    "${COMPOSE[@]}" up -d "$@"
+    docker compose --env-file "$TMP_ENV" up -d "$@"
 
     echo "================================================="
     echo " ✅ Heimdall is running!"
@@ -58,10 +56,6 @@ if [ -f "$ENC_FILE" ]; then
     echo "================================================="
     echo "To view live logs: docker compose logs -f"
     echo "To stop:           ./stop.sh"
-    if [ "${ENABLE_WEB_PROFILE:-0}" = "1" ]; then
-        echo "Web UI:        https://<TS_HOSTNAME>.<tailnet>.ts.net"
-        echo "               Default hostname is heimdall. Logs: docker compose logs tailscale"
-    fi
 
 elif [ -f "$ENV_FILE" ]; then
     echo "[!] WARNING: Starting using plaintext '$ENV_FILE'."
@@ -74,12 +68,8 @@ elif [ -f "$ENV_FILE" ]; then
         exit 0
     fi
 
-    compose_init ""
-    "${COMPOSE[@]}" up -d "$@"
+    docker compose up -d "$@"
     echo "[+] Heimdall is running."
-    if [ "${ENABLE_WEB_PROFILE:-0}" = "1" ]; then
-        echo "Web UI: https://<TS_HOSTNAME>.<tailnet>.ts.net"
-    fi
 
 else
     echo "[-] Error: Neither '$ENC_FILE' nor '$ENV_FILE' found."

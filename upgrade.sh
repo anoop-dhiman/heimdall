@@ -3,8 +3,7 @@ set -eo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
-# shellcheck source=compose.sh
-source "$SCRIPT_DIR/compose.sh"
+"$SCRIPT_DIR/require-certs.sh"
 
 ENC_FILE=".env.enc"
 ENV_FILE=".env"
@@ -19,21 +18,24 @@ echo ""
 run_upgrade() {
     local env_file="${1:-}"
     shift
-    compose_init "$env_file"
+    local env_args=()
+    if [ -n "$env_file" ]; then
+        env_args=(--env-file "$env_file")
+    fi
 
-    echo "[+] Pulling published images (bifrost, and tailscale when the web profile is on)..."
-    "${COMPOSE[@]}" pull --ignore-buildable "$@"
+    echo "[+] Pulling published images (bifrost)..."
+    docker compose "${env_args[@]}" pull --ignore-buildable "$@"
 
     echo "[+] Building local images (heimdall)..."
-    "${COMPOSE[@]}" build --pull "$@"
+    docker compose "${env_args[@]}" build --pull "$@"
 
     echo "[+] Recreating services on the new images..."
-    "${COMPOSE[@]}" up -d --force-recreate --remove-orphans "$@"
+    docker compose "${env_args[@]}" up -d --force-recreate --remove-orphans "$@"
 
     echo "================================================="
     echo " ✅ Heimdall upgraded and restarted."
     echo "================================================="
-    "${COMPOSE[@]}" ps
+    docker compose "${env_args[@]}" ps
     echo ""
     echo "To view live logs: docker compose logs -f"
 }
