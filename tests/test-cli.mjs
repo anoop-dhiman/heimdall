@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createCoordinator } from '../src/runtime.mjs';
 import { startWeb } from '../src/web.mjs';
 import { registerSecret } from '../src/opaque-register.mjs';
-import { parseArgs } from '../src/cli.mjs';
+import { parseArgs, DEFAULT_URL } from '../src/cli.mjs';
 
 const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const SECRET = 'correct horse battery staple';
@@ -17,6 +17,19 @@ assert.deepStrictEqual(
   { ...parseArgs(['https://x.example/h/', '-p', 'hello']), url: undefined },
   { url: undefined, prompt: 'hello', allowInsecureHttp: false, help: false }
 );
+// No URL means the local instance, unless HEIMDALL_URL says otherwise.
+{
+  const saved = process.env.HEIMDALL_URL;
+  delete process.env.HEIMDALL_URL;
+  assert.strictEqual(parseArgs([]).url, DEFAULT_URL);
+  assert.strictEqual(DEFAULT_URL, 'http://127.0.0.1:8787/');
+  process.env.HEIMDALL_URL = 'https://env.example/h/';
+  assert.strictEqual(parseArgs([]).url, 'https://env.example/h/');
+  assert.strictEqual(parseArgs(['https://arg.example/h/']).url, 'https://arg.example/h/');
+  assert.throws(() => parseArgs(['https://a.example/', 'https://b.example/']), /Only one/);
+  if (saved === undefined) delete process.env.HEIMDALL_URL;
+  else process.env.HEIMDALL_URL = saved;
+}
 assert.throws(() => parseArgs(['-p']), /needs a value/);
 assert.throws(() => parseArgs(['--nope']), /Unknown option/);
 assert.throws(() => parseArgs(['https://a.example/', 'https://b.example/']), /Only one/);
@@ -100,6 +113,13 @@ try {
   assert.strictEqual(none.code, 1);
   assert.ok(/HEIMDALL_SECRET/.test(none.stderr));
   console.log('✅ No secret and no terminal is refused');
+
+  // Nothing listening: say so, and say what to do, instead of a bare "fetch failed".
+  const down = await run(['http://127.0.0.1:9/', '-p', 'hi']);
+  assert.strictEqual(down.code, 1);
+  assert.ok(/Could not reach http:\/\/127\.0\.0\.1:9/.test(down.stderr) && /docker compose up/.test(down.stderr), down.stderr);
+  assert.ok(!/fetch failed/.test(down.stderr));
+  console.log('✅ An unreachable server gets a helpful message');
 
   // URLs follow the same rules as the browser client.
   const insecure = await run(['http://example.com/x/', '-p', 'hi']);

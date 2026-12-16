@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Terminal client for Heimdall. Same sealed protocol and OPAQUE sign-in as the browser client.
+#   ./heimdall-cli.sh                                  # the local instance, http://127.0.0.1:8787/
 #   ./heimdall-cli.sh https://example.com/heimdall/web/
 #   ./heimdall-cli.sh https://example.com/heimdall/web/ -p "what pods are failing?"
 #   HEIMDALL_URL=... ./heimdall-cli.sh
@@ -43,10 +44,38 @@ fi
 ARGS=(run --rm -i --init --read-only --cap-drop ALL --security-opt no-new-privileges)
 # A terminal only when both ends are one, so `-p ... > file` keeps stdout and stderr apart.
 if [ -t 0 ] && [ -t 1 ]; then ARGS+=(-t); fi
-[ -n "${HEIMDALL_DOCKER_NETWORK:-}" ] && ARGS+=(--network "$HEIMDALL_DOCKER_NETWORK")
+if [ -n "${HEIMDALL_DOCKER_NETWORK:-}" ]; then ARGS+=(--network "$HEIMDALL_DOCKER_NETWORK"); fi
+
+# Inside a container, 127.0.0.1 is the container itself. With the default network, point a
+# local address (including the default, http://127.0.0.1:8787/) at the host instead.
+LOCAL_URL='^http://(127\.0\.0\.1|localhost)([:/]|$)'
+to_host() { local u="${1/127.0.0.1/host.docker.internal}"; printf '%s' "${u/localhost/host.docker.internal}"; }
+CLI_ARGS=()
+REWRITE=0
+HAVE_URL=0
+SKIP=0
+for arg in "$@"; do
+  if [ "$SKIP" = 1 ]; then SKIP=0; CLI_ARGS+=("$arg"); continue; fi   # the text after -p
+  case "$arg" in -p|--prompt) SKIP=1 ;; esac
+  if [[ "$arg" =~ ^https?:// ]]; then
+    HAVE_URL=1
+    if [ -z "${HEIMDALL_DOCKER_NETWORK:-}" ] && [[ "$arg" =~ $LOCAL_URL ]]; then arg="$(to_host "$arg")"; REWRITE=1; fi
+  fi
+  CLI_ARGS+=("$arg")
+done
+if [ "$HAVE_URL" = 0 ] && [ -z "${HEIMDALL_DOCKER_NETWORK:-}" ]; then
+  URL="${HEIMDALL_URL:-http://127.0.0.1:8787/}"
+  if [[ "$URL" =~ $LOCAL_URL ]]; then ARGS+=(-e "HEIMDALL_URL=$(to_host "$URL")"); REWRITE=1; else ARGS+=(-e "HEIMDALL_URL=$URL"); fi
+fi
+if [ "$REWRITE" = 1 ]; then
+  CLI_ARGS+=(--allow-insecure-http)
+  ARGS+=(--add-host host.docker.internal:host-gateway)   # Linux; Docker Desktop already has it
+fi
+
 # Names without a value pass the variable through from this shell, so the secret never
 # appears in the command line.
-for name in HEIMDALL_URL HEIMDALL_SECRET NO_COLOR TERM; do
+for name in HEIMDALL_SECRET NO_COLOR TERM; do
   if [ -n "${!name:-}" ]; then ARGS+=(-e "$name"); fi
 done
-exec docker "${ARGS[@]}" "$TAG" "$@"
+if [ "$HAVE_URL" = 0 ] && [ -n "${HEIMDALL_DOCKER_NETWORK:-}" ] && [ -n "${HEIMDALL_URL:-}" ]; then ARGS+=(-e HEIMDALL_URL); fi
+exec docker "${ARGS[@]}" "$TAG" ${CLI_ARGS[@]+"${CLI_ARGS[@]}"}

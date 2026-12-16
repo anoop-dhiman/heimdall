@@ -2,7 +2,9 @@
 // (src/channel-client.mjs): OPAQUE sign-in, then AES-GCM sealed requests and a sealed event
 // stream. The secret is typed here, on your machine, and never leaves this process.
 //
-//   node src/cli.mjs <server-url> [-p "prompt"] [--allow-insecure-http]
+//   node src/cli.mjs [server-url] [-p "prompt"] [--allow-insecure-http]
+//
+// With no server URL it connects to the local instance (HEIMDALL_URL, else 127.0.0.1:8787).
 //
 // With no -p it is an interactive session. With -p (or a prompt piped on stdin) it sends one
 // message, prints the answer on stdout, and exits. The secret comes from a hidden prompt, or
@@ -12,9 +14,10 @@ import { pathToFileURL } from 'node:url';
 import { createLocalTransport } from './channel-client.mjs';
 import { normalizeServerUrl } from './build-client.mjs';
 
-const USAGE = `Usage: ./heimdall-cli.sh <server-url> [options]
+const USAGE = `Usage: ./heimdall-cli.sh [server-url] [options]
 
-  <server-url>             Where Heimdall is reachable (or set HEIMDALL_URL).
+  [server-url]             Where Heimdall is reachable. Defaults to $HEIMDALL_URL, or to the
+                           local instance, http://127.0.0.1:8787/.
   -p, --prompt <text>      Send one message, print the answer, and exit.
   --allow-insecure-http    Allow plain http:// for a host other than this machine.
   -h, --help               Show this help.
@@ -33,8 +36,13 @@ const red = paint('31');
 const green = paint('32');
 const cyan = paint('36');
 
+// Where `docker compose up` publishes Heimdall (127.0.0.1:8787), so no argument means "the
+// local instance".
+export const DEFAULT_URL = 'http://127.0.0.1:8787/';
+
 export function parseArgs(argv) {
-  const opts = { url: process.env.HEIMDALL_URL || '', prompt: null, allowInsecureHttp: false, help: false };
+  const opts = { url: process.env.HEIMDALL_URL || DEFAULT_URL, prompt: null, allowInsecureHttp: false, help: false };
+  let urlGiven = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help') opts.help = true;
@@ -43,8 +51,11 @@ export function parseArgs(argv) {
       if (i + 1 >= argv.length) throw new Error(`${arg} needs a value.`);
       opts.prompt = argv[++i];
     } else if (arg.startsWith('-')) throw new Error(`Unknown option: ${arg}`);
-    else if (opts.url && opts.url !== process.env.HEIMDALL_URL) throw new Error('Only one server URL is allowed.');
-    else opts.url = arg;
+    else if (urlGiven) throw new Error('Only one server URL is allowed.');
+    else {
+      opts.url = arg;
+      urlGiven = true;
+    }
   }
   return opts;
 }
@@ -100,10 +111,6 @@ export async function main(argv) {
     console.log(USAGE);
     return 0;
   }
-  if (!opts.url) {
-    console.error(USAGE);
-    return 1;
-  }
   const baseUrl = normalizeServerUrl(opts.url, { allowInsecureHttp: opts.allowInsecureHttp });
 
   let once = opts.prompt;
@@ -122,7 +129,13 @@ export async function main(argv) {
   try {
     await transport.request('api/login', { password: secret });
   } catch (err) {
-    console.error(red(err.message));
+    // Node reports every network failure as "fetch failed"; the reason is in err.cause.
+    if (err instanceof TypeError && err.message === 'fetch failed') {
+      const why = err.cause && (err.cause.code || err.cause.message);
+      console.error(red(`Could not reach ${new URL(baseUrl).origin}${why ? ` (${why})` : ''}. Is Heimdall running? Try: docker compose up -d heimdall`));
+    } else {
+      console.error(red(err.message));
+    }
     return 1;
   }
   secret = '';
