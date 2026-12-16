@@ -134,6 +134,17 @@ function stamp(at) {
   return date.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + time;
 }
 
+const toolLine = (tool) =>
+  cyan('▸ ') + bold(tool.name) + (tool.detail ? dim('  ' + clip(String(tool.detail).replace(/\s+/g, ' '), 100)) : '');
+
+// "45s", "2m 14s", "1h 05m".
+function elapsed(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  if (total < 60) return `${total}s`;
+  if (total < 3600) return `${Math.floor(total / 60)}m ${String(total % 60).padStart(2, '0')}s`;
+  return `${Math.floor(total / 3600)}h ${String(Math.floor((total % 3600) / 60)).padStart(2, '0')}m`;
+}
+
 const clip = (text, max) => (text.length > max ? text.slice(0, max - 1) + '…' : text);
 
 export async function main(argv) {
@@ -196,6 +207,7 @@ export async function main(argv) {
   let rl = null;
   let exiting = false;
   let ended = 0;
+  let ready = false;
   let chain = Promise.resolve();
   let lastResult = { failed: false, canceled: false };
   const settle = { resolve: null };
@@ -244,6 +256,8 @@ export async function main(argv) {
     snapshot(state) {
       const was = running;
       running = Boolean(state.running);
+      // The stream can deliver its first snapshot before the connect-time state is loaded.
+      if (!ready) return;
       if (running && !was) chrome(dim('working…'));
       // The "done" event normally follows this snapshot. If the stream dropped and came back
       // just as the task ended, it never arrives, so finish the task from the snapshot.
@@ -255,7 +269,7 @@ export async function main(argv) {
       }
     },
     tool(tool) {
-      chrome(cyan('▸ ') + bold(tool.name) + (tool.detail ? dim('  ' + clip(String(tool.detail).replace(/\s+/g, ' '), 100)) : ''));
+      chrome(toolLine(tool));
     },
     delta(data) {
       const text = String(data.text || '');
@@ -340,10 +354,32 @@ export async function main(argv) {
     return shown.length;
   }
 
+  // Joining a task that is already running: show what it has done so far, then carry on
+  // live from there. The tool calls and partial text come from the server's snapshot.
+  function attach(state) {
+    const live = state.live || {};
+    const since = live.startedAt ? ` for ${elapsed(Date.now() - live.startedAt)}` : '';
+    chrome(green('●') + ' ' + bold('a task is running') + dim(since + ' · Ctrl+C leaves it running, /cancel stops it'));
+    const tools = live.tools || [];
+    if (tools.length >= 20) chrome(dim('(the last 20 tool calls)'));
+    for (const tool of tools) chrome(toolLine(tool));
+    if (live.streamedText) {
+      // Set first, so the deltas that follow continue from here instead of repeating it.
+      streamed = String(live.streamedText);
+      write(streamed);
+    }
+    const queue = state.queue || [];
+    if (queue.length) {
+      chrome(dim(`${queue.length} more queued:`));
+      queue.forEach((prompt, i) => chrome(dim(`  ${i + 1}. ${clip(String(prompt).replace(/\s+/g, ' '), 80)}`)));
+    }
+  }
+
   // ---- start up ----------------------------------------------------------------------
   const boot = await transport.request('api/bootstrap');
   for (const m of boot.messages || []) seen.add(keyOf(m));
   running = Boolean(boot.running);
+  ready = true;
 
   if (once !== null) {
     // Ctrl+C only leaves. The task belongs to the server and keeps running.
@@ -362,7 +398,7 @@ export async function main(argv) {
   chrome(`${bold('Heimdall')} ${dim(new URL(baseUrl).host)}  session ${bold(boot.active?.name || 'default')}  ${dim(boot.model || '')}`);
   chrome(dim('/help for server commands · /history [n|all] · /exit or Ctrl+C to leave (a running task keeps going) · /cancel stops it'));
   printHistory(boot.messages || [], opts.history);
-  if (running) chrome(dim('a task is running…'));
+  if (running) attach(boot);
 
   rl = readline.createInterface({ input: process.stdin, output: process.stderr, prompt: bold('› '), historySize: 200 });
 
