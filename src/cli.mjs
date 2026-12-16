@@ -26,7 +26,8 @@ Without -p it opens an interactive session. A prompt piped on stdin also runs on
 The secret is asked for with hidden input, or read from HEIMDALL_SECRET.
 
 In a session: /help lists server commands, /exit (or Ctrl+D) leaves, /clear clears the
-screen. Ctrl+C cancels a running task, and exits when idle.`;
+screen. Ctrl+C leaves too. A running task keeps running on the server after you leave; run
+/cancel in a session to stop it.`;
 
 const COLOR = Boolean(process.stderr.isTTY) && !process.env.NO_COLOR;
 const paint = (code) => (text) => (COLOR ? `\x1b[${code}m${text}\x1b[0m` : text);
@@ -270,6 +271,15 @@ export async function main(argv) {
     process.exit(code);
   }
 
+  // Leaves without touching the server's work. If a task is running, say so.
+  async function detach(code) {
+    if (exiting) return;
+    if (running) {
+      chrome(dim('Leaving. The task keeps running on the server; start the client again to see it, or /cancel there to stop it.'));
+    }
+    await shutdown(code);
+  }
+
   async function submit(text) {
     const data = await transport.request('api/prompt', { text });
     for (const m of data.messages || []) seen.add(keyOf(m));
@@ -289,11 +299,8 @@ export async function main(argv) {
   running = Boolean(boot.running);
 
   if (once !== null) {
-    // Ctrl+C stops the task on the server too, rather than leaving it running unseen.
-    process.once('SIGINT', () => {
-      chrome(dim('canceling…'));
-      transport.request('api/prompt', { text: '/cancel' }).catch(() => {}).finally(() => void shutdown(130));
-    });
+    // Ctrl+C only leaves. The task belongs to the server and keeps running.
+    process.once('SIGINT', () => void detach(130));
     try {
       const { immediate } = await submit(once);
       if (!immediate) await new Promise((resolve) => { settle.resolve = resolve; });
@@ -306,7 +313,7 @@ export async function main(argv) {
   }
 
   chrome(`${bold('Heimdall')} ${dim(new URL(baseUrl).host)}  session ${bold(boot.active?.name || 'default')}  ${dim(boot.model || '')}`);
-  chrome(dim('/help for server commands · /exit to leave · Ctrl+C cancels a running task'));
+  chrome(dim('/help for server commands · /exit or Ctrl+C to leave (a running task keeps going) · /cancel stops it'));
   for (const m of (boot.messages || []).slice(-4)) {
     if (m.role === 'user') chrome(dim('you › ') + clip(m.text.replace(/\s+/g, ' '), 200));
     else if (m.role === 'assistant') chrome(dim('heimdall › ') + clip(m.text.replace(/\s+/g, ' '), 400));
@@ -314,27 +321,17 @@ export async function main(argv) {
   if (running) chrome(dim('a task is running…'));
 
   rl = readline.createInterface({ input: process.stdin, output: process.stderr, prompt: bold('› '), historySize: 200 });
-  let armed = false;
 
+  // Ctrl+C clears what you were typing, and otherwise leaves. A running task is not touched:
+  // it keeps going on the server, and /cancel is how you stop it.
   rl.on('SIGINT', () => {
-    if (running) {
-      transport.request('api/prompt', { text: '/cancel' }).then(() => {}, (err) => chrome(red(err.message)));
-      return;
-    }
     if (rl.line) {
       rl.write(null, { ctrl: true, name: 'u' });
       return;
     }
-    if (armed) {
-      void shutdown(0);
-      return;
-    }
-    armed = true;
-    chrome(dim('Press Ctrl+C again to exit.'));
-    setTimeout(() => { armed = false; }, 2000).unref();
-    showPrompt();
+    void detach(0);
   });
-  rl.on('close', () => void shutdown(0));
+  rl.on('close', () => void detach(0));
 
   // A paste arrives as many lines in a burst. Gather them into one message instead of
   // sending each line on its own.
@@ -356,7 +353,7 @@ export async function main(argv) {
       return;
     }
     if (text === '/exit' || text === '/quit') {
-      void shutdown(0);
+      void detach(0);
       return;
     }
     if (text === '/clear') {

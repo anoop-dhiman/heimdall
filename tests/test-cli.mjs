@@ -43,6 +43,7 @@ fs.writeFileSync(
   `#!/usr/bin/env node
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'kubectl get pods' } }] } });
+if (String(process.argv[3]).includes('slow')) await new Promise((r) => setTimeout(r, 3000));
 out({ type: 'stream_event', event: { delta: { text: 'All pods ' } } });
 out({ type: 'stream_event', event: { delta: { text: 'are healthy.' } } });
 out({ type: 'assistant', message: { content: [{ type: 'text', text: 'All pods are healthy.' }] } });
@@ -113,6 +114,41 @@ try {
   assert.strictEqual(none.code, 1);
   assert.ok(/HEIMDALL_SECRET/.test(none.stderr));
   console.log('✅ No secret and no terminal is refused');
+
+  // Ctrl+C only leaves. The task keeps running on the server and finishes without the client.
+  {
+    const env = { ...process.env, NO_COLOR: '1', HEIMDALL_SECRET: SECRET };
+    delete env.HEIMDALL_URL;
+    const child = spawn(process.execPath, [CLI, base, '-p', 'slow job'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    child.stdin.end();
+    let err = '';
+    const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('the task never started: ' + err)), 15000);
+      child.stderr.on('data', (d) => {
+        err += d;
+        if (/▸ Bash/.test(err)) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    });
+    child.kill('SIGINT');
+    assert.strictEqual(await exited, 130);
+    assert.ok(/keeps running on the server/.test(err), err);
+    assert.ok(!/cancel(ed|ing)/i.test(err.replace(/\/cancel to stop it/, '')), 'Ctrl+C must not cancel: ' + err);
+    // Still running after the client is gone...
+    assert.strictEqual(coordinator.snapshot('web:operator').running, true, 'the task is still running');
+    const during = await run([base, '-p', '/status']);
+    assert.ok(/Task: running/.test(during.stdout), during.stdout);
+    // ...and it finishes by itself, with its answer recorded.
+    for (let i = 0; i < 100 && coordinator.snapshot('web:operator').running; i++) await new Promise((r) => setTimeout(r, 100));
+    const after = coordinator.snapshot('web:operator');
+    assert.strictEqual(after.running, false);
+    assert.ok(after.messages.some((m) => m.role === 'assistant' && /All pods are healthy/.test(m.text)));
+    assert.ok(!after.messages.some((m) => /canceled/i.test(m.text)));
+    console.log('✅ Ctrl+C leaves, and the task keeps running and finishes on the server');
+  }
 
   // Nothing listening: say so, and say what to do, instead of a bare "fetch failed".
   const down = await run(['http://127.0.0.1:9/', '-p', 'hi']);
