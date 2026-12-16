@@ -38,6 +38,7 @@ Heimdall serves no page and no plain API: only the four sealed-protocol paths, a
 ## Features
 
 - **Web chat**: One secret (the server stores no password and no hash of it), session commands in the composer, markdown replies, light and dark themes, all in a local client file.
+- **Terminal client**: `./heimdall-cli.sh <server-url>` for an interactive session or one-shot `-p "prompt"` use, over the same sealed channel.
 - **End-to-end secret**: One secret signs you in and derives the keys that seal every message. The server stores no password and no hash of it.
 - **Gemini via Bifrost**: Routes Claude Code through the local Bifrost sidecar to Google Gemini models (`gemini-3.8-flash`, `gemini-4-argon`).
 - **DevOps Toolchain**: Pre-installed `docker`, `kubectl`, `helm 3`, `node 22`, `git`, and `python3`.
@@ -150,6 +151,25 @@ From that session key, HKDF-SHA-256 derives separate keys for each direction and
 3. Open that file from disk and type your secret. A channel lasts 12 hours or until Heimdall restarts or you sign out; reloading the page asks for the secret again, because nothing is kept in the browser.
 
 The server address can be a path on a shared domain (see the section above). The web server forwards the sealed messages; it sees sizes and timing, not content.
+
+### Terminal client
+
+`./heimdall-cli.sh` is the same client for the terminal. It uses the same OPAQUE sign-in and sealed channel as the browser file. It needs either Node 22 or Docker on the machine you connect from, and no install step: with Node it runs `src/cli.mjs` directly, and without Node it builds and runs a small container (`Dockerfile.cli`, about 235 MB, no dependencies, runs as a non-root user with a read-only filesystem and no capabilities). The image is tagged with a hash of the client files, so it is rebuilt when they change. Set `HEIMDALL_CLI_DOCKER=1` to use the container even when Node is installed.
+
+To use it from a machine that has only Docker, copy this repository (or just `heimdall-cli.sh`, `Dockerfile.cli`, `Dockerfile.cli.dockerignore`, and `src/cli.mjs`, `src/channel-client.mjs`, `src/build-client.mjs`, `src/opaque-params.mjs`, `src/vendor/`) and run the script. A container cannot reach `127.0.0.1` on the host: use the public `https://` address, or set `HEIMDALL_DOCKER_NETWORK` (for example `host` on Linux, or Heimdall's compose network with `http://heimdall:8787/ --allow-insecure-http`).
+
+```bash
+./heimdall-cli.sh https://example.com/heimdall/web/            # interactive session
+./heimdall-cli.sh https://example.com/heimdall/web/ -p "which pods are failing?"
+echo "summarize the last deploy" | HEIMDALL_SECRET=... ./heimdall-cli.sh https://example.com/heimdall/web/
+```
+
+- The secret is asked for with hidden input. For scripts, set `HEIMDALL_SECRET` (it is then visible to your shell history and process environment, so prefer the prompt for interactive use). `HEIMDALL_URL` can replace the URL argument.
+- In a session, type messages and server commands (`/help`, `/sessions`, `/switch`, `/model`, `/status`, and so on) exactly as in the browser. `/clear` clears the screen, `/exit` or Ctrl+D leaves. Ctrl+C cancels a running task, and exits when idle (press it twice).
+- Tool calls show live as `▸ Bash  command`. The answer text appears when the task finishes (Claude Code only sends it then), the same as in the browser; if the server does send partial text, the client prints it as it arrives. Replies are printed as plain text, not rendered markdown. Messages you type while a task runs are queued by the server. A multi-line paste is sent as one message.
+- With `-p` (or a prompt piped on stdin) it sends one message and exits. The answer goes to stdout and tool and status lines go to stderr, so `-p ... > answer.txt` captures only the answer. The exit code is 1 if the task failed or was canceled.
+- Plain `http://` is accepted only for this machine, unless you pass `--allow-insecure-http`. The same lockout applies as for the browser: eight wrong secrets lock sign-in for a minute.
+- The session ends after 12 hours or a server restart; start the client again to sign in. The terminal client and the browser can be open at once and share the same sessions.
 
 **Guessing.** A guess can only be tested by running a login against Heimdall, and only the client can tell whether it worked. So every login start counts as an attempt and only a finished login gives it back: eight wrong secrets lock sign-in for a minute. The lockout is shared by everyone (a web server in front hides who is calling), so anyone who can reach the path can keep you locked out, and the number of guesses anyone can try is limited to about eight a minute in total. If that matters, restrict who can reach the path (an allowlist or a network boundary at the web server). Offline guessing is only possible for someone who obtains both `WEB_OPAQUE_SETUP` and `WEB_OPAQUE_RECORD` (a copy of `.env` has both), so keep `.env` private and use a long secret. The key stretching (Argon2id, 64 MiB) slows each guess further.
 

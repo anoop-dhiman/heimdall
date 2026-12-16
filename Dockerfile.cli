@@ -1,0 +1,15 @@
+# Terminal client for Heimdall, for machines that have Docker but not Node.
+# ./heimdall-cli.sh builds and runs this for you when `node` is missing.
+#   docker build -f Dockerfile.cli -t heimdall-cli .
+#   docker run -it --rm heimdall-cli https://example.com/heimdall/web/
+FROM node:22-alpine
+
+WORKDIR /app
+# Only what the client needs. Dockerfile.cli.dockerignore keeps everything else out of the build.
+COPY src/cli.mjs src/channel-client.mjs src/build-client.mjs src/opaque-params.mjs ./src/
+COPY src/vendor/ ./src/vendor/
+
+# No dependencies, no package install: the client uses Node's built-ins and the vendored
+# OPAQUE module, whose hash build-client.mjs pins.
+USER node
+ENTRYPOINT ["node", "/app/src/cli.mjs"]

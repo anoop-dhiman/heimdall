@@ -1,0 +1,377 @@
+// Terminal client for Heimdall. It speaks the same sealed protocol as the browser client
+// (src/channel-client.mjs): OPAQUE sign-in, then AES-GCM sealed requests and a sealed event
+// stream. The secret is typed here, on your machine, and never leaves this process.
+//
+//   node src/cli.mjs <server-url> [-p "prompt"] [--allow-insecure-http]
+//
+// With no -p it is an interactive session. With -p (or a prompt piped on stdin) it sends one
+// message, prints the answer on stdout, and exits. The secret comes from a hidden prompt, or
+// from HEIMDALL_SECRET for scripts.
+import readline from 'node:readline';
+import { pathToFileURL } from 'node:url';
+import { createLocalTransport } from './channel-client.mjs';
+import { normalizeServerUrl } from './build-client.mjs';
+
+const USAGE = `Usage: ./heimdall-cli.sh <server-url> [options]
+
+  <server-url>             Where Heimdall is reachable (or set HEIMDALL_URL).
+  -p, --prompt <text>      Send one message, print the answer, and exit.
+  --allow-insecure-http    Allow plain http:// for a host other than this machine.
+  -h, --help               Show this help.
+
+Without -p it opens an interactive session. A prompt piped on stdin also runs once.
+The secret is asked for with hidden input, or read from HEIMDALL_SECRET.
+
+In a session: /help lists server commands, /exit (or Ctrl+D) leaves, /clear clears the
+screen. Ctrl+C cancels a running task, and exits when idle.`;
+
+const COLOR = Boolean(process.stderr.isTTY) && !process.env.NO_COLOR;
+const paint = (code) => (text) => (COLOR ? `\x1b[${code}m${text}\x1b[0m` : text);
+const dim = paint('2');
+const bold = paint('1');
+const red = paint('31');
+const green = paint('32');
+const cyan = paint('36');
+
+export function parseArgs(argv) {
+  const opts = { url: process.env.HEIMDALL_URL || '', prompt: null, allowInsecureHttp: false, help: false };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '-h' || arg === '--help') opts.help = true;
+    else if (arg === '--allow-insecure-http') opts.allowInsecureHttp = true;
+    else if (arg === '-p' || arg === '--prompt') {
+      if (i + 1 >= argv.length) throw new Error(`${arg} needs a value.`);
+      opts.prompt = argv[++i];
+    } else if (arg.startsWith('-')) throw new Error(`Unknown option: ${arg}`);
+    else if (opts.url && opts.url !== process.env.HEIMDALL_URL) throw new Error('Only one server URL is allowed.');
+    else opts.url = arg;
+  }
+  return opts;
+}
+
+function readSecret(promptText) {
+  return new Promise((resolve, reject) => {
+    const stdin = process.stdin;
+    // Raw mode first, so nothing typed before the prompt appears can be echoed.
+    stdin.setRawMode(true);
+    process.stderr.write(promptText);
+    stdin.resume();
+    stdin.setEncoding('utf8');
+    let buffer = [];
+    const finish = () => {
+      stdin.removeListener('data', onData);
+      stdin.setRawMode(false);
+      stdin.pause();
+      process.stderr.write('\n');
+    };
+    const onData = (chunk) => {
+      // Arrow keys and other escape sequences arrive as one chunk starting with ESC.
+      if (chunk.length > 1 && chunk[0] === '\x1b') return;
+      for (const ch of chunk) {
+        if (ch === '\r' || ch === '\n' || ch === '\x04') {
+          finish();
+          resolve(buffer.join(''));
+          return;
+        }
+        if (ch === '\x03') {
+          finish();
+          reject(new Error('Cancelled.'));
+          return;
+        }
+        if (ch === '\x7f' || ch === '\b') buffer.pop();
+        else if (ch >= ' ') buffer.push(ch);
+      }
+    };
+    stdin.on('data', onData);
+  });
+}
+
+async function readAllStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return Buffer.concat(chunks).toString('utf8').trim();
+}
+
+const clip = (text, max) => (text.length > max ? text.slice(0, max - 1) + '…' : text);
+
+export async function main(argv) {
+  const opts = parseArgs(argv);
+  if (opts.help) {
+    console.log(USAGE);
+    return 0;
+  }
+  if (!opts.url) {
+    console.error(USAGE);
+    return 1;
+  }
+  const baseUrl = normalizeServerUrl(opts.url, { allowInsecureHttp: opts.allowInsecureHttp });
+
+  let once = opts.prompt;
+  if (once === null && !process.stdin.isTTY) once = await readAllStdin();
+  if (once !== null && !once.trim()) throw new Error('The prompt is empty.');
+
+  let secret = process.env.HEIMDALL_SECRET || '';
+  if (!secret) {
+    if (!process.stdin.isTTY) {
+      throw new Error('No terminal to ask for the secret. Set HEIMDALL_SECRET for non-interactive use.');
+    }
+    secret = await readSecret(`Secret for ${new URL(baseUrl).host}: `);
+  }
+
+  const transport = createLocalTransport({ baseUrl });
+  try {
+    await transport.request('api/login', { password: secret });
+  } catch (err) {
+    console.error(red(err.message));
+    return 1;
+  }
+  secret = '';
+
+  // ---- output ------------------------------------------------------------------------
+  // Content (the answer) goes to stdout and chrome (tools, status) to stderr, so that
+  // `heimdall-cli.sh -p ... > answer.txt` captures only the answer.
+  let atLineStart = true;
+  const write = (text) => {
+    if (!text) return;
+    process.stdout.write(text);
+    atLineStart = text.endsWith('\n');
+  };
+  const breakLine = () => {
+    if (!atLineStart) write('\n');
+  };
+  const chrome = (text) => {
+    breakLine();
+    process.stderr.write(text + '\n');
+  };
+
+  // ---- state -------------------------------------------------------------------------
+  const seen = new Set();
+  const keyOf = (m) => `${m.at}|${m.role}|${m.text.length}|${m.text.slice(0, 40)}`;
+  let running = false;
+  let streamed = '';
+  let rl = null;
+  let exiting = false;
+  let ended = 0;
+  let chain = Promise.resolve();
+  let lastResult = { failed: false, canceled: false };
+  const settle = { resolve: null };
+
+  const showPrompt = () => {
+    if (rl && !running && !exiting) rl.prompt(true);
+  };
+
+  function printMessage(m, { covered = '' } = {}) {
+    const text = m.text || '';
+    if (m.role === 'assistant') {
+      const trimmed = text.trim();
+      const done = covered.trim();
+      if (done && (done === trimmed || done.includes(trimmed))) return;
+      if (done && trimmed.startsWith(done)) {
+        write(trimmed.slice(done.length));
+      } else {
+        if (done) chrome(dim('─'.repeat(20)));
+        write(trimmed);
+      }
+      write('\n');
+    } else if (m.role === 'system') {
+      breakLine();
+      process.stderr.write(dim(text) + '\n');
+    }
+  }
+
+  // After a task ends, print whatever the server recorded that was not already streamed.
+  async function flush(info) {
+    const state = await transport.request('api/bootstrap');
+    for (const m of state.messages || []) {
+      const key = keyOf(m);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (m.role !== 'user') printMessage(m, { covered: streamed });
+    }
+    breakLine();
+    const secs = info && info.durationSec ? ` ${info.durationSec}s` : '';
+    if (info && info.canceled) chrome(dim('canceled'));
+    else if (info && info.failed) chrome(red('failed') + dim(secs));
+    else chrome(green('done') + dim(secs));
+    streamed = '';
+  }
+
+  const handlers = {
+    snapshot(state) {
+      const was = running;
+      running = Boolean(state.running);
+      if (running && !was) chrome(dim('working…'));
+      // The "done" event normally follows this snapshot. If the stream dropped and came back
+      // just as the task ended, it never arrives, so finish the task from the snapshot.
+      if (was && !running) {
+        const mark = ended;
+        setTimeout(() => {
+          if (ended === mark && !running) handlers.done(null);
+        }, 3000);
+      }
+    },
+    tool(tool) {
+      chrome(cyan('▸ ') + bold(tool.name) + (tool.detail ? dim('  ' + clip(String(tool.detail).replace(/\s+/g, ' '), 100)) : ''));
+    },
+    delta(data) {
+      const text = String(data.text || '');
+      if (text.startsWith(streamed)) write(text.slice(streamed.length));
+      else if (text !== streamed) {
+        breakLine();
+        write(text);
+      }
+      streamed = text;
+    },
+    done(info) {
+      ended += 1;
+      lastResult = { failed: Boolean(info && info.failed), canceled: Boolean(info && info.canceled) };
+      chain = chain
+        .then(() => flush(info))
+        .catch((err) => chrome(red(err.message)))
+        .then(() => {
+          running = false;
+          if (settle.resolve) settle.resolve();
+          showPrompt();
+        });
+    },
+  };
+
+  let authLost = false;
+  const subscription = transport.subscribe(handlers, () => {
+    authLost = true;
+    chrome(red('The session ended. Start the client again to sign in.'));
+    if (settle.resolve) settle.resolve();
+    void shutdown(1);
+  });
+
+  async function shutdown(code) {
+    if (exiting) return;
+    exiting = true;
+    subscription.close();
+    if (rl) rl.close();
+    if (!authLost) {
+      try {
+        await Promise.race([transport.request('api/logout'), new Promise((resolve) => setTimeout(resolve, 1500))]);
+      } catch {}
+    }
+    process.exit(code);
+  }
+
+  async function submit(text) {
+    const data = await transport.request('api/prompt', { text });
+    for (const m of data.messages || []) seen.add(keyOf(m));
+    if (typeof data.reply === 'string') {
+      // A server command answered on the spot.
+      write(data.reply + '\n');
+      return { immediate: true };
+    }
+    if (data.queued) chrome(dim(`queued (position ${data.position})`));
+    running = Boolean(data.running) || running;
+    return { immediate: false };
+  }
+
+  // ---- start up ----------------------------------------------------------------------
+  const boot = await transport.request('api/bootstrap');
+  for (const m of boot.messages || []) seen.add(keyOf(m));
+  running = Boolean(boot.running);
+
+  if (once !== null) {
+    // Ctrl+C stops the task on the server too, rather than leaving it running unseen.
+    process.once('SIGINT', () => {
+      chrome(dim('canceling…'));
+      transport.request('api/prompt', { text: '/cancel' }).catch(() => {}).finally(() => void shutdown(130));
+    });
+    try {
+      const { immediate } = await submit(once);
+      if (!immediate) await new Promise((resolve) => { settle.resolve = resolve; });
+    } catch (err) {
+      chrome(red(err.message));
+      await shutdown(1);
+    }
+    await shutdown(lastResult.failed || lastResult.canceled || authLost ? 1 : 0);
+    return 0;
+  }
+
+  chrome(`${bold('Heimdall')} ${dim(new URL(baseUrl).host)}  session ${bold(boot.active?.name || 'default')}  ${dim(boot.model || '')}`);
+  chrome(dim('/help for server commands · /exit to leave · Ctrl+C cancels a running task'));
+  for (const m of (boot.messages || []).slice(-4)) {
+    if (m.role === 'user') chrome(dim('you › ') + clip(m.text.replace(/\s+/g, ' '), 200));
+    else if (m.role === 'assistant') chrome(dim('heimdall › ') + clip(m.text.replace(/\s+/g, ' '), 400));
+  }
+  if (running) chrome(dim('a task is running…'));
+
+  rl = readline.createInterface({ input: process.stdin, output: process.stderr, prompt: bold('› '), historySize: 200 });
+  let armed = false;
+
+  rl.on('SIGINT', () => {
+    if (running) {
+      transport.request('api/prompt', { text: '/cancel' }).then(() => {}, (err) => chrome(red(err.message)));
+      return;
+    }
+    if (rl.line) {
+      rl.write(null, { ctrl: true, name: 'u' });
+      return;
+    }
+    if (armed) {
+      void shutdown(0);
+      return;
+    }
+    armed = true;
+    chrome(dim('Press Ctrl+C again to exit.'));
+    setTimeout(() => { armed = false; }, 2000).unref();
+    showPrompt();
+  });
+  rl.on('close', () => void shutdown(0));
+
+  // A paste arrives as many lines in a burst. Gather them into one message instead of
+  // sending each line on its own.
+  let burst = [];
+  let burstTimer = null;
+  rl.on('line', (line) => {
+    burst.push(line);
+    clearTimeout(burstTimer);
+    burstTimer = setTimeout(() => {
+      const text = burst.join('\n').trim();
+      burst = [];
+      handleInput(text);
+    }, 30);
+  });
+
+  function handleInput(text) {
+    if (!text) {
+      showPrompt();
+      return;
+    }
+    if (text === '/exit' || text === '/quit') {
+      void shutdown(0);
+      return;
+    }
+    if (text === '/clear') {
+      process.stdout.write('\x1b[2J\x1b[H');
+      showPrompt();
+      return;
+    }
+    submit(text).then(
+      () => showPrompt(),
+      (err) => {
+        chrome(red(err.message));
+        showPrompt();
+      }
+    );
+  }
+
+  showPrompt();
+  return new Promise(() => {});
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(process.argv.slice(2)).then(
+    (code) => {
+      if (code) process.exit(code);
+    },
+    (err) => {
+      console.error(red(err.message || String(err)));
+      process.exit(1);
+    }
+  );
+}
