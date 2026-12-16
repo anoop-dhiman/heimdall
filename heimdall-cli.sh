@@ -74,7 +74,7 @@ fi
 
 # Names without a value pass the variable through from this shell, so the secret never
 # appears in the command line.
-for name in HEIMDALL_SECRET NO_COLOR TERM; do
+for name in HEIMDALL_SECRET HEIMDALL_HISTORY NO_COLOR TERM; do
   if [ -n "${!name:-}" ]; then ARGS+=(-e "$name"); fi
 done
 if [ "$HAVE_URL" = 0 ] && [ -n "${HEIMDALL_DOCKER_NETWORK:-}" ] && [ -n "${HEIMDALL_URL:-}" ]; then ARGS+=(-e HEIMDALL_URL); fi

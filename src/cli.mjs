@@ -19,14 +19,16 @@ const USAGE = `Usage: ./heimdall-cli.sh [server-url] [options]
   [server-url]             Where Heimdall is reachable. Defaults to $HEIMDALL_URL, or to the
                            local instance, http://127.0.0.1:8787/.
   -p, --prompt <text>      Send one message, print the answer, and exit.
+  --history <n|all>        How many earlier messages to show when a session opens, in full
+                           (default 4, or $HEIMDALL_HISTORY).
   --allow-insecure-http    Allow plain http:// for a host other than this machine.
   -h, --help               Show this help.
 
 Without -p it opens an interactive session. A prompt piped on stdin also runs once.
 The secret is asked for with hidden input, or read from HEIMDALL_SECRET.
 
-In a session: /help lists server commands, /exit (or Ctrl+D) leaves, /clear clears the
-screen. Ctrl+C leaves too. A running task keeps running on the server after you leave; run
+In a session: /help lists server commands, /history [n|all] shows earlier messages in full,
+/exit (or Ctrl+D) leaves, /clear clears the screen. Ctrl+C leaves too. A running task keeps running on the server after you leave; run
 /cancel in a session to stop it.`;
 
 const COLOR = Boolean(process.stderr.isTTY) && !process.env.NO_COLOR;
@@ -41,13 +43,31 @@ const cyan = paint('36');
 // local instance".
 export const DEFAULT_URL = 'http://127.0.0.1:8787/';
 
+// How many earlier messages to show: a count, or "all".
+export function parseHistory(value) {
+  const text = String(value).trim().toLowerCase();
+  if (text === 'all') return Infinity;
+  if (/^\d{1,6}$/.test(text)) return Number(text);
+  throw new Error('--history takes a number or "all".');
+}
+
 export function parseArgs(argv) {
-  const opts = { url: process.env.HEIMDALL_URL || DEFAULT_URL, prompt: null, allowInsecureHttp: false, help: false };
+  const opts = {
+    url: process.env.HEIMDALL_URL || DEFAULT_URL,
+    prompt: null,
+    allowInsecureHttp: false,
+    help: false,
+    history: process.env.HEIMDALL_HISTORY ? parseHistory(process.env.HEIMDALL_HISTORY) : 4,
+  };
   let urlGiven = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help') opts.help = true;
     else if (arg === '--allow-insecure-http') opts.allowInsecureHttp = true;
+    else if (arg === '--history') {
+      if (i + 1 >= argv.length) throw new Error('--history needs a value.');
+      opts.history = parseHistory(argv[++i]);
+    }
     else if (arg === '-p' || arg === '--prompt') {
       if (i + 1 >= argv.length) throw new Error(`${arg} needs a value.`);
       opts.prompt = argv[++i];
@@ -102,6 +122,16 @@ async function readAllStdin() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   return Buffer.concat(chunks).toString('utf8').trim();
+}
+
+// "14:02", or "Dec 15, 14:02" for another day.
+function stamp(at) {
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return '';
+  const now = new Date();
+  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  if (date.toDateString() === now.toDateString()) return time;
+  return date.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + time;
 }
 
 const clip = (text, max) => (text.length > max ? text.slice(0, max - 1) + '…' : text);
@@ -293,6 +323,23 @@ export async function main(argv) {
     return { immediate: false };
   }
 
+  // Earlier messages, in full and as written (line breaks kept), oldest first.
+  function printHistory(messages, count) {
+    // slice(-0) would mean "everything", so zero is handled on its own.
+    const shown = count === 0 ? [] : Number.isFinite(count) ? messages.slice(-count) : messages;
+    if (shown.length === 0) return 0;
+    const hidden = messages.length - shown.length;
+    if (hidden > 0) chrome(dim(`… ${hidden} earlier message${hidden === 1 ? '' : 's'} not shown (/history all)`));
+    for (const m of shown) {
+      const who = m.role === 'user' ? 'you' : m.role === 'assistant' ? 'heimdall' : 'note';
+      const label = m.role === 'user' ? bold(who) : m.role === 'assistant' ? cyan(who) : dim(who);
+      chrome(`${dim('──')} ${label} ${dim(stamp(m.at))}`);
+      process.stderr.write((m.role === 'system' ? dim(m.text) : m.text) + '\n');
+    }
+    chrome(dim('── end of history ──'));
+    return shown.length;
+  }
+
   // ---- start up ----------------------------------------------------------------------
   const boot = await transport.request('api/bootstrap');
   for (const m of boot.messages || []) seen.add(keyOf(m));
@@ -313,11 +360,8 @@ export async function main(argv) {
   }
 
   chrome(`${bold('Heimdall')} ${dim(new URL(baseUrl).host)}  session ${bold(boot.active?.name || 'default')}  ${dim(boot.model || '')}`);
-  chrome(dim('/help for server commands · /exit or Ctrl+C to leave (a running task keeps going) · /cancel stops it'));
-  for (const m of (boot.messages || []).slice(-4)) {
-    if (m.role === 'user') chrome(dim('you › ') + clip(m.text.replace(/\s+/g, ' '), 200));
-    else if (m.role === 'assistant') chrome(dim('heimdall › ') + clip(m.text.replace(/\s+/g, ' '), 400));
-  }
+  chrome(dim('/help for server commands · /history [n|all] · /exit or Ctrl+C to leave (a running task keeps going) · /cancel stops it'));
+  printHistory(boot.messages || [], opts.history);
   if (running) chrome(dim('a task is running…'));
 
   rl = readline.createInterface({ input: process.stdin, output: process.stderr, prompt: bold('› '), historySize: 200 });
@@ -354,6 +398,28 @@ export async function main(argv) {
     }
     if (text === '/exit' || text === '/quit') {
       void detach(0);
+      return;
+    }
+    if (/^\/history(\s|$)/.test(text)) {
+      const arg = text.split(/\s+/)[1];
+      let count;
+      try {
+        count = arg === undefined ? 10 : parseHistory(arg);
+      } catch {
+        chrome(red('Usage: /history [n|all]'));
+        showPrompt();
+        return;
+      }
+      transport.request('api/bootstrap').then(
+        (state) => {
+          if (printHistory(state.messages || [], count) === 0) chrome(dim('Nothing to show.'));
+          showPrompt();
+        },
+        (err) => {
+          chrome(red(err.message));
+          showPrompt();
+        }
+      );
       return;
     }
     if (text === '/clear') {

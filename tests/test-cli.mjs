@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createCoordinator } from '../src/runtime.mjs';
 import { startWeb } from '../src/web.mjs';
 import { registerSecret } from '../src/opaque-register.mjs';
-import { parseArgs, DEFAULT_URL } from '../src/cli.mjs';
+import { parseArgs, parseHistory, DEFAULT_URL } from '../src/cli.mjs';
 
 const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const SECRET = 'correct horse battery staple';
@@ -15,7 +15,7 @@ const SECRET = 'correct horse battery staple';
 // Argument parsing.
 assert.deepStrictEqual(
   { ...parseArgs(['https://x.example/h/', '-p', 'hello']), url: undefined },
-  { url: undefined, prompt: 'hello', allowInsecureHttp: false, help: false }
+  { url: undefined, prompt: 'hello', allowInsecureHttp: false, help: false, history: 4 }
 );
 // No URL means the local instance, unless HEIMDALL_URL says otherwise.
 {
@@ -31,6 +31,11 @@ assert.deepStrictEqual(
   else process.env.HEIMDALL_URL = saved;
 }
 assert.throws(() => parseArgs(['-p']), /needs a value/);
+assert.strictEqual(parseArgs(['--history', '12']).history, 12);
+assert.strictEqual(parseArgs(['--history', 'ALL']).history, Infinity);
+assert.strictEqual(parseHistory('0'), 0);
+for (const bad of ['-1', 'few', '', '1e3']) assert.throws(() => parseHistory(bad), /number or "all"/, `rejects ${bad}`);
+assert.throws(() => parseArgs(['--history']), /needs a value/);
 assert.throws(() => parseArgs(['--nope']), /Unknown option/);
 assert.throws(() => parseArgs(['https://a.example/', 'https://b.example/']), /Only one/);
 console.log('✅ CLI arguments are parsed strictly');
