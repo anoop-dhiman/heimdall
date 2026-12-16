@@ -9,6 +9,11 @@ WORKDIR /app
 COPY src/cli.mjs src/channel-client.mjs src/build-client.mjs src/opaque-params.mjs ./src/
 COPY src/vendor/ ./src/vendor/
 
+# COPY keeps the host's file modes. A checkout made under a strict umask (600 files, 700
+# directories) would leave the files unreadable to the non-root user below (EACCES), so make
+# everything readable. Nothing here is writable by the node user.
+RUN chmod -R a+rX /app
+
 # No dependencies, no package install: the client uses Node's built-ins and the vendored
 # OPAQUE module, whose hash build-client.mjs pins.
 USER node
